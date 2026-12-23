@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>FitNote 3.0 — Admin Review</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="admin.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="wordmark" href="index.html">
+      <span class="mark">f.</span> fitnote <span class="edition">3.0 ADMIN</span>
+    </a>
+    <nav>
+      <a href="index.html">← Back to Shop</a>
+    </nav>
+  </header>
+
+  <main class="section">
+    <div class="section-head">
+      <div>
+        <p class="eyebrow">DATA QUALITY WORKFLOW</p>
+        <h1>Product &amp; Chart Review</h1>
+        <p class="muted">Local review screen. Upload a CSV or JSON product list, check for missing fields, and track which items are approved before publishing.</p>
+      </div>
+    </div>
+
+    <div class="admin-card">
+      <h2>1. Import a product file (CSV or JSON)</h2>
+      <p class="muted">Files are previewed right here on your computer before anything is saved.</p>
+      <div class="admin-upload">
+        <input type="file" id="import-file" accept=".json,.csv">
+        <button class="btn btn-outline btn-sm" id="load-sample-btn" type="button">Load synthetic demo sample</button>
+      </div>
+      <div id="import-report" class="admin-report" hidden></div>
+    </div>
+
+    <div class="admin-card">
+      <h2>2. Current catalogue overview</h2>
+      <div class="admin-stats" id="admin-stats">
+        <div class="stat-box"><strong id="stat-total">—</strong><span>Total items</span></div>
+        <div class="stat-box"><strong id="stat-verified">—</strong><span>Verified charts</span></div>
+        <div class="stat-box"><strong id="stat-link">—</strong><span>Guide link only</span></div>
+        <div class="stat-box"><strong id="stat-missing">—</strong><span>No chart yet</span></div>
+      </div>
+      <div class="table-scroll">
+        <table class="size-table" id="admin-table">
+          <thead>
+            <tr>
+              <th>Brand</th>
+              <th>Item</th>
+              <th>Category</th>
+              <th>Price (SGD)</th>
+              <th>Sizing Status</th>
+              <th>Retailer Link</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,498 @@
+import { useMemo, useState } from 'react';
+import { Camera } from 'lucide-react';
+import { AiFitScanModal } from './components/AiFitScanModal';
+import { AptumLogo } from './components/AptumLogo';
+import { CatalogSection } from './components/CatalogSection';
+import { FitProfileModal } from './components/FitProfileModal';
+import { PolicyModal, type PolicyDocType } from './components/PolicyModal';
+import { ContactModal } from './components/ContactModal';
+import { ProductDetailDrawer } from './components/ProductDetailDrawer';
+import { ShortlistSection } from './components/ShortlistSection';
+import { TopBar } from './components/TopBar';
+import { VerifiedPilotSection } from './components/VerifiedPilotSection';
+import {
+  clearAllPersonalLocalData,
+  downloadJsonFile,
+  loadActiveProfileId,
+  loadDataset,
+  loadFitProfiles,
+  loadSavedIds,
+  saveActiveProfileId,
+  saveFitProfiles,
+  saveSavedIds,
+} from './lib/storage';
+import type {
+  FitFeedbackEntry,
+  FitFeedbackOutcome,
+  FitNoteDataset,
+  FitProfile,
+  Product,
+} from './types/fitnote';
+
+export function App() {
+  const [dataset] = useState<FitNoteDataset>(() => loadDataset());
+  const [profiles, setProfiles] = useState<FitProfile[]>(() => loadFitProfiles());
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(() => {
+    const saved = loadFitProfiles();
+    const storedActive = loadActiveProfileId();
+    if (storedActive && saved.some((p) => p.profile_id === storedActive)) {
+      return storedActive;
+    }
+    return saved[0]?.profile_id ?? null;
+  });
+  const [sessionProfile, setSessionProfile] = useState<FitProfile | null>(null);
+
+  const [savedIds, setSavedIds] = useState<string[]>(() => loadSavedIds());
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [aiScanModalOpen, setAiScanModalOpen] = useState(false);
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [policyDoc, setPolicyDoc] = useState<PolicyDocType>(null);
+  const [contactModalOpen, setContactModalOpen] = useState(false);
+  const [toast, setToast] = useState<string>('');
+
+  const activeProfile = useMemo<FitProfile | null>(() => {
+    if (sessionProfile) return sessionProfile;
+    if (!activeProfileId) return profiles[0] ?? null;
+    return profiles.find((p) => p.profile_id === activeProfileId) ?? profiles[0] ?? null;
+  }, [sessionProfile, profiles, activeProfileId]);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((current) => (current === msg ? '' : current));
+    }, 3400);
+  };
+
+  const handleNavigateSection = (sectionId: string) => {
+    if (sectionId === 'top') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
+    }
+  };
+
+  const handleToggleSave = (productId: string) => {
+    setSavedIds((prev) => {
+      const exists = prev.includes(productId);
+      const next = exists ? prev.filter((id) => id !== productId) : [productId, ...prev];
+      saveSavedIds(next);
+      showToast(exists ? 'Removed from saved items.' : 'Saved on this device.');
+      return next;
+    });
+  };
+
+  const handleUpsertProfile = (
+    nextProfile: FitProfile,
+    mode: 'save_new' | 'update_active' | 'session_only'
+  ) => {
+    if (mode === 'session_only') {
+      setSessionProfile(nextProfile);
+      const deptLabel =
+        nextProfile.department === 'Men'
+          ? "Men's & Unisex"
+          : nextProfile.department === 'Women'
+            ? "Women's & Unisex"
+            : 'matching';
+      showToast(`Applied for this session only — showing ${deptLabel} fits.`);
+      return;
+    }
+
+    setSessionProfile(null);
+    setProfiles((prev) => {
+      const exists = prev.some((p) => p.profile_id === nextProfile.profile_id);
+      const nextList =
+        mode === 'update_active' && exists
+          ? prev.map((p) => (p.profile_id === nextProfile.profile_id ? nextProfile : p))
+          : [nextProfile, ...prev.filter((p) => p.profile_id !== nextProfile.profile_id)];
+      saveFitProfiles(nextList);
+      return nextList;
+    });
+    setActiveProfileId(nextProfile.profile_id);
+    saveActiveProfileId(nextProfile.profile_id);
+    showToast(
+      mode === 'save_new'
+        ? `Saved "${nextProfile.name || 'New Profile'}" on this device.`
+        : `Updated "${nextProfile.name || 'Fit Profile'}" on this device.`
+    );
+  };
+
+  const handleSelectProfile = (profileId: string) => {
+    setSessionProfile(null);
+    setActiveProfileId(profileId);
+    saveActiveProfileId(profileId);
+    const picked = profiles.find((p) => p.profile_id === profileId);
+    if (picked) {
+      showToast(`Switched active fit to ${picked.name || 'My Fit'}.`);
+    }
+  };
+
+  const handleDeleteProfile = (profileId: string) => {
+    setProfiles((prev) => {
+      const next = prev.filter((p) => p.profile_id !== profileId);
+      saveFitProfiles(next);
+      if (activeProfileId === profileId) {
+        const fallbackId = next[0]?.profile_id ?? null;
+        setActiveProfileId(fallbackId);
+        saveActiveProfileId(fallbackId);
+      }
+      return next;
+    });
+    showToast('Deleted fit profile from this device.');
+  };
+
+  const handleDeleteAllPersonalData = () => {
+    clearAllPersonalLocalData();
+    setProfiles([]);
+    setActiveProfileId(null);
+    setSessionProfile(null);
+    setSavedIds([]);
+    showToast('Deleted all local fit profiles and saved items.');
+  };
+
+  const handleRecordFitFeedback = (
+    brandName: string,
+    productTitle: string,
+    category: string,
+    sizeLabel: string,
+    outcome: FitFeedbackOutcome
+  ) => {
+    if (!activeProfile) return;
+
+    const entry: FitFeedbackEntry = {
+      feedback_id: `fb_${Date.now().toString(36)}`,
+      brand_name: brandName,
+      product_title: productTitle,
+      category,
+      size_label: sizeLabel,
+      outcome,
+      recorded_at: new Date().toISOString(),
+    };
+
+    const delta = outcome === 'too_tight' ? 1.5 : outcome === 'too_loose' ? -1.5 : 0;
+    const isLowerBody = category === 'Trousers' || category === 'Skirts';
+    const isDress = category === 'Dresses';
+
+    const adjust = (val: number | null, shouldAdjust: boolean): number | null => {
+      if (val === null || !shouldAdjust || delta === 0) return val;
+      return Math.round(Math.min(180, Math.max(45, val + delta)) * 10) / 10;
+    };
+
+    const updatedProfile: FitProfile = {
+      ...activeProfile,
+      chest_cm: adjust(activeProfile.chest_cm, !isLowerBody),
+      waist_cm: adjust(activeProfile.waist_cm, true),
+      hips_cm: adjust(activeProfile.hips_cm, isLowerBody || isDress),
+      fit_feedback: [entry, ...(activeProfile.fit_feedback ?? [])].slice(0, 12),
+      updated_at: new Date().toISOString(),
+    };
+
+    handleUpsertProfile(
+      updatedProfile,
+      sessionProfile ? 'session_only' : 'update_active'
+    );
+
+    const feedbackMsg =
+      outcome === 'perfect'
+        ? `Locked "${brandName} ${sizeLabel} — Perfect fit" into APTUM calibration.`
+        : `Calibrated APTUM (${outcome === 'too_tight' ? '+1.5 cm' : '-1.5 cm'}) from ${brandName} ${sizeLabel}.`;
+    showToast(feedbackMsg);
+  };
+
+  const handleRemoveFitFeedback = (profileId: string, feedbackId: string) => {
+    if (sessionProfile && sessionProfile.profile_id === profileId) {
+      setSessionProfile({
+        ...sessionProfile,
+        fit_feedback: (sessionProfile.fit_feedback ?? []).filter(
+          (f) => f.feedback_id !== feedbackId
+        ),
+      });
+      showToast('Removed try-on calibration entry.');
+      return;
+    }
+
+    setProfiles((prev) => {
+      const next = prev.map((p) =>
+        p.profile_id === profileId
+          ? {
+              ...p,
+              fit_feedback: (p.fit_feedback ?? []).filter((f) => f.feedback_id !== feedbackId),
+              updated_at: new Date().toISOString(),
+            }
+          : p
+      );
+      saveFitProfiles(next);
+      return next;
+    });
+    showToast('Removed try-on calibration entry.');
+  };
+
+  const handleExportPersonalData = () => {
+    downloadJsonFile(`aptum-my-data-${new Date().toISOString().slice(0, 10)}.json`, {
+      exported_at: new Date().toISOString(),
+      active_profile_id: activeProfileId,
+      fit_profiles: profiles,
+      saved_product_ids: savedIds,
+    });
+    showToast('Exported your local APTUM profiles and saved items.');
+  };
+
+  const savedProducts = useMemo(() => {
+    const map = new Map(dataset.products.map((p) => [p.product_id, p]));
+    return savedIds.map((id) => map.get(id)).filter((p): p is Product => Boolean(p));
+  }, [dataset.products, savedIds]);
+
+  const selectedBrand = useMemo(
+    () =>
+      selectedProduct
+        ? dataset.brands.find((b) => b.brand_id === selectedProduct.brand_id)
+        : undefined,
+    [dataset.brands, selectedProduct]
+  );
+
+  const publishedProducts = useMemo(
+    () => dataset.products.filter((p) => p.status === 'published'),
+    [dataset.products]
+  );
+
+  const activeBrandCount = useMemo(
+    () => new Set(publishedProducts.map((p) => p.brand_id)).size,
+    [publishedProducts]
+  );
+
+  return (
+    <div id="top" className="min-h-screen bg-[#09090b] text-[#f5f5f7]">
+      <TopBar
+        onNavigateSection={handleNavigateSection}
+        savedCount={savedProducts.length}
+        profile={activeProfile}
+        profileCount={profiles.length}
+        onOpenProfile={() => setProfileModalOpen(true)}
+        onOpenAiScan={() => setAiScanModalOpen(true)}
+      />
+
+      <main>
+          {/* Futuristic Obsidian Hero */}
+          <section className="relative overflow-hidden border-b border-[#23232c] bg-[#09090b] text-[#f5f5f7]">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-44 left-1/2 h-[420px] w-[680px] -translate-x-1/2 rounded-full bg-[#3b82f6]/[0.09] blur-[130px]"
+            />
+            <div className="relative mx-auto max-w-4xl px-6 py-14 sm:py-20">
+              <div className="flex flex-col items-start">
+                <p className="text-xs font-semibold tracking-[0.16em] text-[#60a5fa] uppercase">
+                  Cross-Brand Fit Engine
+                </p>
+                <h1 className="mt-4 max-w-2xl text-balance font-display text-[2.5rem] font-semibold leading-[1.06] tracking-[-0.03em] text-[#ffffff] sm:text-[3.5rem] lg:text-[4rem]">
+                  One profile. Every brand&apos;s{' '}
+                  <span className="text-[#60a5fa]">exact fit.</span>
+                </h1>
+                <p className="mt-5 max-w-xl text-[15.5px] leading-[1.65] text-[#a1a1aa]">
+                  Scan once with AI or enter your measurements to unlock your exact size across {activeBrandCount} global &amp; regional brands before you buy.
+                </p>
+
+                <div className="mt-8 flex w-full max-w-2xl flex-col gap-3.5 sm:flex-row sm:items-center sm:gap-4">
+                  <button
+                    type="button"
+                    onClick={() => setAiScanModalOpen(true)}
+                    className="group relative inline-flex w-full shrink-0 items-center justify-center gap-3 rounded-xl bg-gradient-to-r from-[#ffffff] via-[#f4f8ff] to-[#dbeafe] px-7 py-4 text-[15.5px] font-semibold tracking-[-0.01em] text-[#09090b] shadow-[0_0_32px_rgba(96,165,250,0.32)] ring-1 ring-[#60a5fa]/45 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_0_42px_rgba(96,165,250,0.48)] active:translate-y-0 sm:w-auto sm:min-w-[250px]"
+                  >
+                    <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#2563eb]/12 text-[#2563eb] transition-transform duration-200 group-hover:scale-105">
+                      <Camera className="h-4 w-4" />
+                    </span>
+                    <span>Start AI Fit Scan</span>
+                  </button>
+
+                  <div className="flex w-full items-center gap-2.5 sm:w-auto">
+                    <button
+                      type="button"
+                      onClick={() => handleNavigateSection('catalog')}
+                      className="flex-1 whitespace-nowrap rounded-xl border border-[#272732] bg-[#121217]/80 px-4 py-3 text-[13px] font-medium text-[#d4d4dc] transition-colors hover:border-[#60a5fa]/50 hover:bg-[#191920] hover:text-[#ffffff] sm:flex-none"
+                    >
+                      Browse categories
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setProfileModalOpen(true)}
+                      className="flex-1 whitespace-nowrap rounded-xl border border-[#272732] bg-[#121217]/50 px-4 py-3 text-[13px] font-medium text-[#a1a1aa] transition-colors hover:border-[#60a5fa]/50 hover:bg-[#191920] hover:text-[#ffffff] sm:flex-none"
+                    >
+                      {profiles.length > 0 ? 'Manage profiles' : 'Enter manually'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Clean single methodology link */}
+                <div className="mt-6 flex items-center text-xs text-[#7e7e8c]">
+                  <button
+                    type="button"
+                    onClick={() => setPolicyDoc('methodology')}
+                    className="text-[#a1a1aa] underline decoration-[#343442] underline-offset-4 transition-colors hover:text-[#ffffff] hover:decoration-[#60a5fa]"
+                  >
+                    How it works
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <CatalogSection
+            products={dataset.products}
+            brands={dataset.brands}
+            charts={dataset.size_charts}
+            measurements={dataset.measurements}
+            profile={activeProfile}
+            profiles={profiles}
+            isSessionOnlyProfile={Boolean(sessionProfile)}
+            savedIds={savedIds}
+            onToggleSave={handleToggleSave}
+            onSelectProduct={setSelectedProduct}
+            onOpenProfile={() => setProfileModalOpen(true)}
+            onSelectProfile={handleSelectProfile}
+            onOpenAiScan={() => setAiScanModalOpen(true)}
+          />
+
+          <VerifiedPilotSection
+            products={dataset.products}
+            brands={dataset.brands}
+            charts={dataset.size_charts}
+            measurements={dataset.measurements}
+            profile={activeProfile}
+          />
+
+          <ShortlistSection
+            savedProducts={savedProducts}
+            brands={dataset.brands}
+            onRemove={handleToggleSave}
+            onClearAll={() => {
+              setSavedIds([]);
+              saveSavedIds([]);
+              showToast('Cleared all saved items.');
+            }}
+            onExportPersonalData={handleExportPersonalData}
+            onSelectProduct={setSelectedProduct}
+          />
+      </main>
+
+      {/* Obsidian Architectural Footer */}
+      <footer className="border-t border-[#23232c] bg-[#09090b] py-12 text-[#7e7e8c]">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <AptumLogo surface="dark" size="sm" />
+            <span className="text-[#7e7e8c]">
+              © 2026 APTUM. All rights reserved. · Independent algorithmic sizing platform.
+            </span>
+          </div>
+          <nav aria-label="Footer navigation" className="flex flex-wrap items-center gap-6">
+            <button
+              type="button"
+              onClick={() => setPolicyDoc('methodology')}
+              className="transition-colors hover:text-[#f5f5f7] hover:underline underline-offset-4"
+            >
+              How It Works
+            </button>
+            <button
+              type="button"
+              onClick={() => setPolicyDoc('privacy')}
+              className="transition-colors hover:text-[#f5f5f7] hover:underline underline-offset-4"
+            >
+              Privacy Policy
+            </button>
+            <button
+              type="button"
+              onClick={() => setPolicyDoc('terms')}
+              className="transition-colors hover:text-[#f5f5f7] hover:underline underline-offset-4"
+            >
+              Copyright &amp; Terms
+            </button>
+            <button
+              type="button"
+              onClick={() => setContactModalOpen(true)}
+              className="transition-colors hover:text-[#f5f5f7] hover:underline underline-offset-4 font-medium text-[#60a5fa]"
+            >
+              Contact Us
+            </button>
+          </nav>
+        </div>
+        <div className="mx-auto mt-5 max-w-6xl border-t border-[#181820] px-6 pt-4 text-[11px] leading-relaxed text-[#6b6b7a]">
+          All software development, interface design, sizing architecture, and source code of APTUM are solely developed and owned by the founder through independent intellectual development, with full rights reserved over the entire platform except third-party product photographs. None of the clothing pictures shown belong to us—all product images and trademarks belong exclusively to their respective clothing companies and official retailers. All prices are converted to Singapore Dollars (SGD). For any queries or rights requests, please{' '}
+          <button
+            type="button"
+            onClick={() => setContactModalOpen(true)}
+            className="font-medium text-[#60a5fa] underline underline-offset-2 hover:text-[#93c5fd]"
+          >
+            contact us
+          </button>{' '}
+          at aptumsg@gmail.com.
+        </div>
+      </footer>
+
+      <ProductDetailDrawer
+        product={selectedProduct}
+        brand={selectedBrand}
+        variants={dataset.variants}
+        charts={dataset.size_charts}
+        measurements={dataset.measurements}
+        profile={activeProfile}
+        isSaved={selectedProduct ? savedIds.includes(selectedProduct.product_id) : false}
+        onClose={() => setSelectedProduct(null)}
+        onToggleSave={handleToggleSave}
+        onOpenProfile={() => setProfileModalOpen(true)}
+        onOpenAiScan={() => {
+          setSelectedProduct(null);
+          setAiScanModalOpen(true);
+        }}
+        onRecordFitFeedback={handleRecordFitFeedback}
+      />
+
+      <FitProfileModal
+        open={profileModalOpen}
+        activeProfile={activeProfile}
+        profiles={profiles}
+        onClose={() => setProfileModalOpen(false)}
+        onSaveProfile={(next, isNew) =>
+          handleUpsertProfile(next, isNew ? 'save_new' : 'update_active')
+        }
+        onSelectProfile={handleSelectProfile}
+        onDeleteProfile={handleDeleteProfile}
+        onRemoveFitFeedback={handleRemoveFitFeedback}
+        onDeleteAll={handleDeleteAllPersonalData}
+        onSwitchToAiScan={() => setAiScanModalOpen(true)}
+      />
+
+      <AiFitScanModal
+        open={aiScanModalOpen}
+        activeProfile={activeProfile}
+        savedProfiles={profiles}
+        brands={dataset.brands}
+        charts={dataset.size_charts}
+        measurements={dataset.measurements}
+        onClose={() => setAiScanModalOpen(false)}
+        onSaveProfile={(nextProfile, mode) => {
+          handleUpsertProfile(nextProfile, mode);
+          window.setTimeout(() => {
+            document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth' });
+          }, 120);
+        }}
+      />
+
+      <PolicyModal doc={policyDoc} onClose={() => setPolicyDoc(null)} />
+      <ContactModal
+        open={contactModalOpen}
+        onClose={() => setContactModalOpen(false)}
+        onToast={showToast}
+      />
+
+      {/* Crisp Dark Toast Feedback */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-[#343442] bg-[#16161d] px-5 py-2.5 text-xs font-medium text-[#f5f5f7] shadow-2xl"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

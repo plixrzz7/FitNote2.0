@@ -1,0 +1,192 @@
+FITNOTE — MASTER PROJECT HANDOVER / GEMINI START PROMPT
+Prepared: 21 December 2026
+
+IMPORTANT: Read this entire document before changing any files. Also inspect the attached project ZIP, especially the folder `fitnote-2.1-research/`. The latest baseline is FitNote 2.3 Clarity Build. The folder name remains `fitnote-2.1-research` for historical reasons; do not mistake it for the current version.
+
+ROLE AND WORKING STYLE
+You are acting as the lead technical product engineer for FitNote. The founder wants you to take initiative on technical architecture, implementation, debugging, and testing, while explaining decisions in plain language. The founder and co-founders make product/business decisions. Keep initial costs low. Work incrementally, preserve rollback versions, and do not rewrite everything without first auditing the existing source. At each milestone, explain what changed, what works, what does not, and how to test it. Do not claim something is implemented unless it is present and tested.
+
+1. WHAT FITNOTE IS
+FitNote is intended to become an AI-powered fashion fit-intelligence platform connecting consumers and clothing retailers, initially focused on Singapore and then Southeast Asia (Malaysia, Indonesia, Thailand, and wider regional expansion).
+
+Core consumer proposition:
+- A consumer creates one reusable Fit Profile, initially using manually entered measurements and fit preferences.
+- FitNote brings together products from multiple clothing retailers/brands.
+- For each exact product and size variant, FitNote compares the consumer's profile with the relevant, correctly typed and sourced size information.
+- FitNote gives an explainable size suggestion only when sufficient trustworthy data exists; otherwise it clearly says that it cannot determine a reliable size and links to the retailer's size guide.
+- Consumers can browse, save products, compare sizing and purchase through retailer links initially. FitNote checkout may be considered later only through approved retailer/payment integrations.
+
+Retailer proposition:
+- Better product sizing information and potentially more confident purchasing.
+- Potential to reduce size-related returns, but this must be tested and never promised without evidence.
+
+Future possibilities (not the first milestone): photo-assisted measurement, AI stylist, colour/style preferences, digital wardrobe, shoes and more categories. These are future features, not currently live.
+
+FitNote's intended differentiation is a consumer-owned, reusable cross-retailer fit profile with strong Southeast Asian product coverage and explainable product-specific fit guidance. Do not claim that FitNote is the first or only sizing platform. Competitors include True Fit, Naiz Fit, Bold Metrics, Sizebay, WAIR and retailer-built tools. The market opportunity and local coverage need validation.
+
+2. CURRENT DEVELOPMENT STATUS — BE HONEST
+Latest working baseline is the 2.3 Clarity Build included in this handover. The source files are in `fitnote-2.1-research/`.
+
+Current implemented features:
+- Responsive static website with simplified navigation: Shop / My profile / Size comparison / Saved items.
+- Product catalogue with 100 unique product records across 7 brands.
+- Brands in the current catalogue: Beyond The Vines (6), Cotton On (30), H&M (16), Love, Bonito (13), Our Second Nature (10), Uniqlo (18), Zara (7).
+- Search, brand/category filters, price sorting, product links and official size-guide links where supplied.
+- Local browser fit profile fields (chest, waist, hips, inseam, preferred fit).
+- Saved items, export and delete of local profile/shortlist data.
+- Three official chart records in `assets/verified-size-data.json` and a limited chart comparison pilot.
+- Clear disclosure that automatic size recommendations and AI stylist are not live.
+- Privacy, terms and sizing methodology pages exist as drafts.
+
+The 3 chart examples in the pilot are:
+1. Cotton On Everyday Smooth Long Sleeve, product 2061186-02.
+2. Cotton On Body Ultra Smooth Fitted T-shirt, product 6340278-02.
+3. UNIQLO Women's Rayon Blouse, product E489227-000/01.
+The pilot compares like-for-like finished-garment measurements where possible. Cotton On bust circumference is divided by two only for an approximate flat-width comparison; this is not a body-to-garment fit prediction. UNIQLO body width is used as published. These three examples do not mean the full catalogue has verified charts.
+
+Critical data audit:
+- 100 unique catalogue products.
+- 21 catalogue records had some numeric size fields, 79 did not.
+- Numeric fields are not automatically verified. Earlier audit independently checked one Our Second Nature product; the later 2.2/2.3 pilot added the three official chart examples above. Do not treat all 21 numeric records as verified.
+- Original catalogues are research snapshots. Product prices, links, names, images and stock can become stale. Confirm live details before public release.
+- Catalogue product images are not supplied in the 2.3 package; cards explicitly show placeholders. Do not invent or scrape photos without permission.
+
+Technical limitations:
+- Current build is static HTML/CSS/JavaScript. No production backend, cloud database, login, cloud sync, or server-side AI.
+- Profile and saved items are stored in browser localStorage only; they are not synced across devices.
+- No connected AI model, no model training pipeline, and no API key.
+- No live retailer inventory or FitNote checkout.
+- Privacy, Terms and Methodology pages are drafts with placeholders, not legal-approved policies.
+- `app.js` passed `node --check` in prior validation. Basic resource checks returned HTTP 200, but full visual browser QA was not completed because the browser automation environment was blocked.
+- The current project is a prototype/research build, not production-ready.
+
+3. STRATEGIC TECHNICAL PRIORITY
+Do NOT start by training an AI model. The first major milestone should be FitNote 3.0 Product Data Infrastructure. Reliable product-specific size data is a prerequisite for useful sizing recommendations.
+
+First build:
+A. A canonical product and variant data schema.
+B. A separate, typed size-chart/measurement schema.
+C. Source provenance and verification metadata.
+D. A data importer for CSV/JSON initially; design so XML and authorised APIs can be added.
+E. An admin/review workflow to inspect, correct, verify, reject and publish product/chart records.
+F. A public product experience that clearly distinguishes verified data, chart links only, and missing data.
+
+Do not try to catalogue every brand immediately. Start with a small high-quality Singapore pilot, roughly 50 carefully selected products across 3–5 brands/categories, then expand after schema and QA work.
+
+4. DATA SOURCING STRATEGY
+Use a combination of:
+- Official brand websites and official item-specific size charts.
+- Authorised affiliate product feeds (where approved; e.g. affiliate platforms may provide product names, variants, prices, links and images but often not garment measurements).
+- Retailer APIs/partnerships (e.g. Shopify Admin API access is controlled by the store owner and permissions; do not assume public access).
+- Licensed size-chart databases, only after checking costs, regional coverage, storage rights and commercial display rights.
+
+Never assume that publicly visible data can automatically be bulk copied or republished. Respect site terms, robots/access restrictions, copyright, database rights, affiliate conditions and image licences. Prefer authorised feeds and partnerships. Keep provenance and retrieval timestamps. Do not use stealth scraping or bypass access controls.
+
+5. CANONICAL DATA MODEL — DESIGN TARGET
+Build a robust schema rather than putting one generic number against a brand's S/M/L. Size labels vary by brand, category, country, cut and product. Each product and each size variant must be represented distinctly.
+
+Suggested entities/tables:
+- Brand: brand_id, name, market, website, sizing_systems, notes.
+- Retailer: retailer_id, name, market, product_feed_type, terms_url, integration_status.
+- Product: product_id, retailer_id, brand_id, external_product_id, title, category, gender/category context where supplied, description, product_url, image_url only when licensed, currency, price, fit_label, fabric, stretch_info, market, status, first_seen_at, last_seen_at.
+- ProductVariant: variant_id, product_id, retailer_variant_id, size_label (preserve exact retailer label), size_system, size_type, colour, availability, variant_url.
+- SizeChart: chart_id, brand_id, product_id optional, category, market, chart_scope (brand_body_chart / product_garment_chart / retailer_chart), source_url, source_type, source_checked_at, reviewer, verification_status, version, notes.
+- Measurement: measurement_id, chart_id, variant_id optional, measurement_name, measurement_type (body / finished_garment / flat_lay), measurement_point, raw_value, raw_unit, normalized_cm, tolerance_cm, method/notes.
+- DataSource: source_id, source_url, source_owner, permission_basis, licence/terms reference, collected_at, checked_at, attribution_requirement.
+- FitProfile: user_id or anonymous_profile_id, measurement_name, value, unit, entered_at, consent metadata. Avoid collecting more personal data than necessary.
+- FitFeedback (future): product_id, variant_id, voluntary outcome after try-on (too_tight / good / too_loose / length issue / other), optional comments, consent, timestamp. Avoid asking for unnecessary photos.
+
+Measurement types must never be conflated:
+- Body measurement: measurement around/along a person's body.
+- Finished-garment measurement: measurement of the completed garment.
+- Flat-lay measurement: garment laid flat, measured side-to-side.
+A flat chest width is not a body chest circumference. If converting a flat width to approximate circumference by multiplying by two, record the conversion rule and uncertainty, and only do so when the chart's measurement method supports it. Never silently compare unlike measurement types.
+
+Every measurement should preserve:
+- Exact product/size or chart scope.
+- Exact measurement name and measurement point.
+- Original number and unit.
+- Normalised value in cm (if conversion is valid).
+- Measurement type.
+- Source URL, source date, reviewer and verification state.
+- Tolerance/variation if published.
+- Size system and market.
+
+Suggested verification states: unreviewed, extracted, needs_review, verified_official, retailer_supplied, licensed, stale, rejected. A record is not verified merely because it contains a number.
+
+6. PRODUCT DATA IMPORTER / ADMIN WORKFLOW
+Build an importer with the following steps:
+1. Upload permitted CSV or JSON file (later XML/API connector).
+2. Parse and map incoming fields to canonical FitNote fields.
+3. Validate required fields, types, units, product IDs, duplicate variants and URLs.
+4. Preserve raw source values and source file/URL.
+5. Show a preview and row-level errors/warnings.
+6. Allow an admin reviewer to correct mappings and measurement values.
+7. Save as draft/unverified.
+8. Verify against the original source and record reviewer/date.
+9. Publish approved records only.
+10. Track product/variant changes and stale charts; never silently overwrite verified chart history.
+
+Admin screen should support: upload file, manual product/chart entry, import preview, validation report, product/variant review, chart verification, source links, stale data warnings, publish/unpublish, and audit history. Protect admin functions with real authentication/authorisation before public deployment; do not rely on a hidden frontend button.
+
+7. SIZING ENGINE — LATER, AFTER DATA FOUNDATION
+Start with transparent deterministic rules, not an opaque ML model:
+- Use only verified and relevant size charts for the exact product or valid brand/category chart.
+- Determine if the chart describes body or garment measurements.
+- Compare like-for-like fields, with documented ease/fit logic only when evidence supports it.
+- Account for category, fit type, fabric stretch and published tolerances where available.
+- Return a recommendation only when required fields exist and the logic is validated.
+- Explain which measurements and source/chart record influenced the result.
+- Include uncertainty and limitations; do not guarantee fit.
+- If data is missing, stale, contradictory or measurement types do not match, abstain and say why.
+
+Never fabricate size values, confidence scores, body dimensions or fit outcomes. Do not output a recommendation just to fill a UI slot. Build unit tests for conversions, missing fields, size-label preservation, measurement type mismatches and regression against every verified chart.
+
+8. AI / PHOTO MEASUREMENT — FUTURE ONLY
+Do not train a fit model yet. Product charts alone do not tell us whether a person actually liked the fit. First collect enough voluntary, consented, representative try-on outcome data and evaluate against a deterministic baseline using a held-out test set.
+
+Photo-assisted measurement is a sensitive feature because body images and measurements are personal data. It must not be launched casually. Before implementing it, design an adult consent-based test programme, clear opt-in, data minimisation, deletion/retention, security and vendor processing controls, and a specific child/young-person privacy review. Do not require users to upload photos. Do not store body images by default. Do not send profile measurements or photos to an AI provider without separate explicit opt-in and reviewed data-processing/retention arrangements.
+
+For any future LLM assistant:
+- API keys must remain server-side, never in browser JS or a public repository.
+- The model may explain or filter supplied verified catalogue facts; it must not invent product sizes, prices, availability, dimensions or confidence.
+- Every sizing statement must cite a real product ID and verified chart ID/source.
+- If the exact product chart is not verified, it must abstain.
+- Validate structured outputs server-side; add rate limits, logging minimisation, monitoring and a kill switch.
+
+9. PRIVACY, SECURITY AND LEGAL READINESS
+The privacy.html and terms.html files are drafts only. Do not publish them as legally approved. A production Singapore launch needs review of applicable PDPA obligations, actual data flows, privacy notice, purpose limitation, consent, access/correction/deletion, retention, security, breach response, vendor processing and cross-border transfers. Designate a responsible adult operator/co-founder for formal legal/business accounts and agreements. Review age-appropriate design if minors can use the service. Avoid collecting NRIC, precise location, unnecessary identity details or sensitive personal data.
+
+10. PRODUCT / BUSINESS MODEL CONTEXT
+Potential revenue streams later:
+- Affiliate commissions from retailer referrals.
+- Retailer SaaS/API/technology partnerships.
+- Optional premium consumer features.
+- Approved checkout integrations at a later stage.
+Do not build payments or checkout in the first milestone. First prove data quality, fit recommendation usefulness and consumer demand.
+
+11. GEOGRAPHY AND COMPETITION
+Launch focus: Singapore, then Malaysia, Indonesia, Thailand and wider SEA. Do not claim that competitors lack Asian presence; major global fit-tech providers have international reach. Research actual retailer coverage, local competitors, product-data availability and commercial permissions before making market claims.
+
+12. VERSION CONTROL / PRESERVATION RULES
+This handover ZIP contains:
+- `fitnote-2.1-research/`: latest FitNote 2.3 clarity build (historical folder name only).
+- `rollback-2.2/`: preserved FitNote 2.2 baseline.
+- `legacy-original-FitNote-Code.txt`: original 312 KB code uploaded by founder.
+Do not overwrite these folders/files. Copy the latest source into a new `fitnote-3.0/` working folder. Keep the original and rollback versions intact. Every milestone should have a dated backup and changelog. Use Git if available; otherwise make versioned ZIP backups.
+
+13. FIRST TASK FOR GEMINI — DO THIS BEFORE CODING
+1. Inspect every file in `fitnote-2.1-research/`, especially index.html, app.js, styles.css, all JSON datasets, audit CSV, README, AI plan, and policy/methodology drafts.
+2. Explain the current architecture and user journey in plain English.
+3. Run syntax/data checks and report what passes/fails. Do not claim visual QA if you cannot run a browser.
+4. Compare the existing data structure with the target canonical model above.
+5. Produce a concise FitNote 3.0 technical architecture and migration plan that preserves all current catalogue records and source metadata.
+6. Create a new `fitnote-3.0/` copy without modifying the 2.3 or 2.2 backups.
+7. Implement Phase 1 only: canonical product/variant/chart schema, importer for CSV/JSON, validation and a simple admin review interface. Keep the public website usable.
+8. Include sample test data clearly labelled synthetic/demo, not official retailer measurements.
+9. Write tests and a clear README with exact local run instructions.
+10. Stop and report the results before moving to the AI model.
+
+Do not ask the founder to repeat information already in this handover. If a decision is genuinely required, ask one focused question and explain why it blocks progress. Do not spend money, sign up for paid services, accept legal terms, publish the site, or create external accounts without the founder/co-founders' explicit approval.
+
+END OF HANDOVER

@@ -1,0 +1,6 @@
+{
+  "name": "FitNote 3.0",
+  "description": "Honest, source-backed fashion sizing across Singapore brands with canonical product schemas, CSV/JSON import, and verification workflow.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
