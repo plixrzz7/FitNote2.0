@@ -534,7 +534,7 @@ export function App() {
           >
             contact us
           </button>{' '}
-          at aptumsg@gmail.com.
+          at support@aptumsg.com.
         </div>
       </footer>
 

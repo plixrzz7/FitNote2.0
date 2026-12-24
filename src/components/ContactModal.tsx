@@ -12,13 +12,13 @@ export const ContactModal: React.FC<ContactModalProps> = ({ open, onClose, onToa
 
   if (!open) return null;
 
-  const email = 'aptumsg@gmail.com';
+  const email = 'support@aptumsg.com';
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(email);
       setCopied(true);
-      onToast('Copied aptumsg@gmail.com to clipboard');
+      onToast('Copied support@aptumsg.com to clipboard');
       setTimeout(() => setCopied(false), 2500);
     } catch {
       onToast('Failed to copy email');

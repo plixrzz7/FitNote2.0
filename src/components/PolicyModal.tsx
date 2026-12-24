@@ -70,7 +70,7 @@ export const PolicyModal: React.FC<PolicyModalProps> = ({ doc, onClose }) => {
         },
         {
           heading: '4. Sizing Guidance, SGD Currency Conversion & Inquiries',
-          body: 'APTUM pairs calibrated measurement estimation with audited official brand size charts and discloses uncertainty (±cm) transparently. All catalog prices are converted to and displayed in Singapore Dollars (SGD) for convenient comparison; live storefront prices may vary with exchange rates. For any legal, copyright, rights-holder takedown, licensing, or general inquiries regarding APTUM or any brand reference, please contact the founder directly at aptumsg@gmail.com or via the Contact Us form for prompt attention.',
+          body: 'APTUM pairs calibrated measurement estimation with audited official brand size charts and discloses uncertainty (±cm) transparently. All catalog prices are converted to and displayed in Singapore Dollars (SGD) for convenient comparison; live storefront prices may vary with exchange rates. For any legal, copyright, rights-holder takedown, licensing, or general inquiries regarding APTUM or any brand reference, please contact the founder directly at support@aptumsg.com or via the Contact Us form for prompt attention.',
         },
       ],
     },
