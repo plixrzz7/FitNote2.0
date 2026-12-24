@@ -81,6 +81,14 @@ export interface RawVisionEstimate {
   adaptations_applied?: string[];
   frame_summary?: string;
   fit_tips?: string[];
+  style_advice?: Partial<FrameStyleAdvice>;
+}
+
+export interface FrameStyleAdvice {
+  best_top_cuts: string[];
+  top_advice: string;
+  best_bottom_cuts: string[];
+  bottom_advice: string;
 }
 
 export interface CalibratedScanOutput {
@@ -105,6 +113,7 @@ export interface CalibratedScanOutput {
   adaptations_applied: string[];
   frame_summary: string;
   fit_tips: string[];
+  style_advice: FrameStyleAdvice;
 }
 
 export interface EmpiricalAnchorSummary {
@@ -974,7 +983,7 @@ export function calibrateVisionEstimate(
   parsed: RawVisionEstimate,
   opts: {
     imagesCount: number;
-    heightCm: number;
+    heightCm: number | null;
     weightKg: number | null;
     trouserWaistInches?: number | null;
     userBuild?: FrameSomatotype | null;
@@ -985,7 +994,7 @@ export function calibrateVisionEstimate(
 ): CalibratedScanOutput {
   const {
     imagesCount,
-    heightCm,
+    heightCm: rawHeightAnchor,
     weightKg,
     trouserWaistInches = null,
     userBuild = null,
@@ -1002,6 +1011,16 @@ export function calibrateVisionEstimate(
           parsed.detected_department === 'Unisex'
         ? parsed.detected_department
         : 'Unisex';
+
+  const aiHeight = Number(parsed.estimated_height_cm);
+  const heightCm =
+    rawHeightAnchor !== null && Number.isFinite(rawHeightAnchor) && rawHeightAnchor >= 120 && rawHeightAnchor <= 230
+      ? rawHeightAnchor
+      : Number.isFinite(aiHeight) && aiHeight >= 120 && aiHeight <= 230
+        ? Math.round(aiHeight)
+        : detectedDepartment === 'Women'
+          ? 162
+          : 174;
 
   const somatotype: FrameSomatotype | undefined = userBuild ?? parsed.frame_somatotype;
 
@@ -1338,6 +1357,140 @@ export function calibrateVisionEstimate(
             `Size ${detectedDepartment === 'Men' ? 'trousers and jeans' : 'bottoms and skirts'} to your ${waist} cm natural waist and ${hips} cm hip line.`,
             'When sitting between two sizes on rigid cotton or denim, size up for comfort.',
           ],
+    style_advice: resolveStyleAdvice(
+      parsed.style_advice,
+      somatotype ?? 'balanced_average',
+      detectedDepartment,
+      heightCm
+    ),
+  };
+}
+
+export function buildFrameStyleAdvice(
+  somatotype: FrameSomatotype,
+  department: 'Women' | 'Men' | 'Unisex',
+  heightCm: number
+): FrameStyleAdvice {
+  const isPetite = department === 'Women' ? heightCm <= 160 : heightCm <= 169;
+
+  if (somatotype === 'lean_slim') {
+    if (department === 'Women') {
+      return {
+        best_top_cuts: ['Fitted', 'Regular', 'Cropped Boxy'],
+        top_advice: isPetite
+          ? 'Cropped regular tees, ribbed fitted tanks, and structured short jackets define your waist and lengthen your frame without swallowing it.'
+          : 'Fitted ribbed knits, crisp regular shirts, and slightly boxy cropped tops add clean structure while highlighting your lean silhouette.',
+        best_bottom_cuts: ['High-Rise Wide-Leg', 'Straight Leg'],
+        bottom_advice:
+          'High-rise straight jeans, pleated wide-leg trousers, and A-line skirts add balanced volume and clean vertical proportion.',
+      };
+    }
+    return {
+      best_top_cuts: ['Regular', 'Boxy Relaxed'],
+      top_advice: isPetite
+        ? 'Heavyweight regular-fit tees, cropped boxy overshirts, and structured polos add shoulder presence without excess torso length.'
+        : 'Structured regular tees, heavyweight boxy shirts, and layered overshirts build clean shoulder width without looking baggy.',
+      best_bottom_cuts: ['Straight Leg', 'Relaxed Tapered'],
+      bottom_advice:
+        'Mid-rise straight jeans, relaxed-tapered chinos, and pleated wide trousers add balanced leg volume—avoid skin-tight cuts.',
+    };
+  }
+
+  if (somatotype === 'athletic_taper') {
+    if (department === 'Women') {
+      return {
+        best_top_cuts: ['Fitted', 'Regular'],
+        top_advice:
+          'Contoured fitted tops, scoop/V-neck knits, and tailored regular shirts follow your natural shoulder-to-waist taper effortlessly.',
+        best_bottom_cuts: ['Straight Leg', 'High-Rise Relaxed'],
+        bottom_advice:
+          'High-rise straight denim, wide-leg tailored pants, and relaxed cargo trousers balance athletic shoulders and frame the waist.',
+      };
+    }
+    return {
+      best_top_cuts: ['Fitted', 'Regular'],
+      top_advice:
+        'Clean regular or tailored fitted tees, knit polos, and structured jackets highlight your chest-to-waist V-taper without pulling across the shoulders.',
+      best_bottom_cuts: ['Athletic Tapered', 'Straight Leg'],
+      bottom_advice:
+        'Athletic-tapered chinos and straight-leg jeans give thighs room to breathe while tapering neatly toward the ankle.',
+    };
+  }
+
+  if (somatotype === 'curvy_full') {
+    return {
+      best_top_cuts: ['Fitted', 'Tailored Regular'],
+      top_advice:
+        'Wrap tops, V-neck fitted knits, and soft-draping regular blouses define the waist and skim smoothly over the bust without boxy bulk.',
+      best_bottom_cuts: ['High-Rise Wide-Leg', 'Straight Leg'],
+      bottom_advice:
+        'High-waisted wide-leg trousers, stretch straight jeans, and bias-cut midi skirts cinch the natural waist and drape cleanly over hips.',
+    };
+  }
+
+  if (somatotype === 'broad_muscular') {
+    return {
+      best_top_cuts: ['Regular', 'Relaxed'],
+      top_advice:
+        'Structured regular shirts, relaxed heavyweight tees, and open-collar overshirts give shoulders and chest clean room without clinging.',
+      best_bottom_cuts: ['Straight Leg', 'Relaxed Straight'],
+      bottom_advice:
+        'Mid-rise straight or relaxed-straight trousers and jeans anchor a broader upper frame cleanly—avoid overly narrow ankles.',
+    };
+  }
+
+  // balanced_average
+  if (department === 'Women') {
+    return {
+      best_top_cuts: ['Fitted', 'Regular', 'Relaxed'],
+      top_advice:
+        'Your balanced proportions work across fitted basics, crisp regular button-ups, and French-tucked relaxed tops—anchor oversized pieces with a defined waist.',
+      best_bottom_cuts: ['Straight Leg', 'Wide-Leg', 'Relaxed'],
+      bottom_advice:
+        'High-rise straight jeans, tailored wide-leg pants, and relaxed shorts pair effortlessly with both fitted and cropped tops.',
+    };
+  }
+  return {
+    best_top_cuts: ['Regular', 'Relaxed', 'Boxy'],
+    top_advice:
+      'Your balanced frame carries regular crew tees, relaxed shirts, and slightly boxy jackets equally well—keep hem lengths near mid-fly for sharp proportion.',
+    best_bottom_cuts: ['Straight Leg', 'Relaxed Tapered', 'Wide-Leg'],
+    bottom_advice:
+      'Straight-leg jeans, relaxed chinos, and tapered trousers give clean everyday versatility across fitted or oversized tops.',
+  };
+}
+
+function resolveStyleAdvice(
+  incoming: Partial<FrameStyleAdvice> | undefined,
+  somatotype: FrameSomatotype,
+  department: 'Women' | 'Men' | 'Unisex',
+  heightCm: number
+): FrameStyleAdvice {
+  const fallback = buildFrameStyleAdvice(somatotype, department, heightCm);
+  if (!incoming || typeof incoming !== 'object') return fallback;
+
+  const cleanList = (arr: unknown, fb: string[]) =>
+    Array.isArray(arr)
+      ? arr
+          .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          .map((x) => x.trim())
+          .slice(0, 3)
+      : fb;
+
+  const topCuts = cleanList(incoming.best_top_cuts, fallback.best_top_cuts);
+  const bottomCuts = cleanList(incoming.best_bottom_cuts, fallback.best_bottom_cuts);
+
+  return {
+    best_top_cuts: topCuts.length > 0 ? topCuts : fallback.best_top_cuts,
+    top_advice:
+      typeof incoming.top_advice === 'string' && incoming.top_advice.trim().length >= 12
+        ? incoming.top_advice.trim()
+        : fallback.top_advice,
+    best_bottom_cuts: bottomCuts.length > 0 ? bottomCuts : fallback.best_bottom_cuts,
+    bottom_advice:
+      typeof incoming.bottom_advice === 'string' && incoming.bottom_advice.trim().length >= 12
+        ? incoming.bottom_advice.trim()
+        : fallback.bottom_advice,
   };
 }
 

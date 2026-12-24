@@ -5,6 +5,11 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { GoogleGenAI } from '@google/genai';
 import {
+  calibrateHeightFromLandmarks,
+  type CalibratedHeightResult,
+  type HeightLandmarkPayload,
+} from './src/lib/heightCalibration.ts';
+import {
   calibrateVisionEstimate,
   triangulateBrandAnchors,
   type CalibratedScanOutput,
@@ -13,6 +18,7 @@ import {
   type KnownBrandInput,
   type RawVisionEstimate,
 } from './src/lib/aptumAnthropometrics.ts';
+import { FitScanStabilityLayer } from './src/lib/fitScanCache.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -207,6 +213,16 @@ const FIT_SCAN_SCHEMA = {
     shoulder_width_cm: { type: 'number' },
     detected_build: { type: 'string' },
     quality_feedback: { type: 'string' },
+    style_advice: {
+      type: 'object',
+      properties: {
+        best_top_cuts: { type: 'array', items: { type: 'string' } },
+        top_advice: { type: 'string' },
+        best_bottom_cuts: { type: 'array', items: { type: 'string' } },
+        bottom_advice: { type: 'string' },
+      },
+      required: ['best_top_cuts', 'top_advice', 'best_bottom_cuts', 'bottom_advice'],
+    },
   },
   required: [
     'photo_usable',
@@ -225,23 +241,130 @@ const FIT_SCAN_SCHEMA = {
     'shoulder_width_cm',
     'detected_build',
     'quality_feedback',
+    'style_advice',
   ],
 };
 
-const SYSTEM_INSTRUCTION = `APTUM Apparel Photogrammetry AI. Output physical snug ISO 8559 tape readings (zero Western-average bias):
-- Estimate barefoot standing height in cm (estimated_height_cm) from head-to-toe proportions and camera framing.
+const SYSTEM_INSTRUCTION = `APTUM Apparel Photogrammetry & Personal Stylist AI. Output physical snug ISO 8559 tape readings (zero Western-average bias) + concise frame-tailored styling advice:
+- Estimate barefoot standing height in cm (estimated_height_cm) from head-to-body cranial ratio, leg-to-torso ratio, background scale cues, and shoe-sole subtraction.
 - Chest/bust: level at fullest chest; chest_width_cm strictly INSIDE armpit creases (never include arms/sleeves).
 - Waist: narrowest torso crease (~2 cm above navel), not belt level.
 - Hips: fullest seat with trouser pocket flare stripped out (lean men hips sit only +7–10 cm above waist).
 - Inseam: ~44–44.5% barefoot height (subtract shoe sole if worn).
 - Depth ratio b/a: lean_slim 0.60–0.65; athletic_taper 0.70–0.74; balanced 0.69–0.73; broad/curvy 0.74–0.82.
 - Side photo: populate estimated_side_depths_cm (2b) ONLY if side photo provided, else 0.
-- Deduct clothing drape (fitted 2.5–4 cm, regular 4.5–7.5 cm, loose 7.5–13 cm, heavy 9–14 cm). Keep detected_build <= 3 words and quality_feedback <= 12 words.`;
+- Deduct clothing drape (fitted 2.5–4 cm, regular 4.5–7.5 cm, loose 7.5–13 cm, heavy 9–14 cm). Keep detected_build <= 3 words and quality_feedback <= 12 words.
+- style_advice: List 2-3 simple flattering fit cuts for tops (e.g. Fitted Tee, Polo, Boxy Tee) and bottoms (e.g. Straight Pants, Relaxed Chinos, Wide-Leg Pants), plus 1 short plain-English line each (<= 16 words).`;
+
+const HEIGHT_ESTIMATE_SCHEMA = {
+  type: 'object',
+  properties: {
+    is_full_body: { type: 'boolean' },
+    crown_y: { type: 'number' },
+    chin_y: { type: 'number' },
+    heel_y: { type: 'number' },
+    apparent_shoe_sole_cm: { type: 'number' },
+    reference_object: {
+      type: 'string',
+      enum: [
+        'door_frame',
+        'door_handle_to_floor',
+        'light_switch_to_floor',
+        'countertop_to_floor',
+        'chair_seat_to_floor',
+        'none',
+      ],
+    },
+    ref_top_y: { type: 'number' },
+    ref_bottom_y: { type: 'number' },
+    ref_real_height_cm: { type: 'number' },
+    direct_estimate_cm: { type: 'number' },
+    detected_department: { type: 'string', enum: ['Men', 'Women', 'Unisex'] },
+  },
+  required: [
+    'is_full_body',
+    'crown_y',
+    'chin_y',
+    'heel_y',
+    'apparent_shoe_sole_cm',
+    'reference_object',
+    'ref_top_y',
+    'ref_bottom_y',
+    'ref_real_height_cm',
+    'direct_estimate_cm',
+    'detected_department',
+  ],
+};
+
+const HEIGHT_ESTIMATE_SYSTEM = `Fast vertical landmark detector for barefoot height measurement.
+Return normalized vertical positions (0 = top edge of photo, 1000 = bottom edge):
+- is_full_body: true ONLY if BOTH top of head AND bottoms of feet/shoes are clearly visible inside frame.
+- crown_y: top of skull (exclude tall/puffy hair).
+- chin_y: bottom of chin.
+- heel_y: bottom of heel/sole touching floor.
+- apparent_shoe_sole_cm: 0 (barefoot/socks), 2.5 (flat sneaker), 3.5 (running shoe), 4.5 (chunky/boot).
+- reference_object: pick ONLY if a real vertical anchor sits at nearly the SAME depth plane as the person AND its floor contact is visible (door_frame ~203 cm, door_handle_to_floor ~97 cm, light_switch_to_floor ~116 cm, countertop_to_floor ~90 cm, chair_seat_to_floor ~45 cm), else "none".
+- ref_top_y, ref_bottom_y, ref_real_height_cm: exact 0..1000 span of that anchor (0 if none).
+- direct_estimate_cm: barefoot standing height estimate in whole cm (140..210). Do NOT estimate weight.`;
+
+type HeightEstimateOutput = CalibratedHeightResult;
+
+async function runHeightModelRequest(
+  ai: GoogleGenAI,
+  model: string,
+  primaryImage: NormalizedScanImage
+): Promise<HeightEstimateOutput> {
+  const interaction = await ai.interactions.create({
+    model,
+    input: [
+      {
+        type: 'image' as const,
+        mime_type: primaryImage.mimeType,
+        data: primaryImage.base64,
+      },
+      {
+        type: 'text' as const,
+        text: 'Output vertical landmarks (0..1000), shoe sole cm, optional same-plane reference anchor, direct_estimate_cm, and detected_department as JSON.',
+      },
+    ],
+    system_instruction: HEIGHT_ESTIMATE_SYSTEM,
+    generation_config: {
+      thinking_level: 'minimal',
+      seed: 42,
+    },
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: HEIGHT_ESTIMATE_SCHEMA,
+    },
+    store: false,
+  });
+
+  const rawText = interaction.output_text?.trim();
+  if (!rawText) {
+    throw new Error('Height estimator returned an empty response.');
+  }
+  const parsed = JSON.parse(rawText) as HeightLandmarkPayload;
+  return calibrateHeightFromLandmarks(parsed);
+}
+
+async function callGeminiHeightEstimate(
+  ai: GoogleGenAI,
+  images: NormalizedScanImage[]
+): Promise<HeightEstimateOutput> {
+  // Only the single best front photo is needed — cuts latency & vision tokens dramatically
+  const primaryImage = images.find((img) => img.angle === 'front') ?? images[0];
+  try {
+    return await runHeightModelRequest(ai, 'gemini-3.5-flash-lite', primaryImage);
+  } catch {
+    return await runHeightModelRequest(ai, 'gemini-helium', primaryImage);
+  }
+}
 
 async function callGeminiFitScan(
   ai: GoogleGenAI,
   images: NormalizedScanImage[],
-  heightCm: number,
+  heightCm: number | null,
   weightKg: number | null,
   trouserWaistInches: number | null,
   userBuild: FrameSomatotype | null,
@@ -250,10 +373,16 @@ async function callGeminiFitScan(
   anchors: EmpiricalAnchorSummary
 ): Promise<CalibratedScanOutput> {
   const angleSummary = images.map((img, i) => `Photo ${i + 1}: ${img.angle}`).join(', ');
+  const heightLine =
+    heightCm !== null && heightCm > 0
+      ? `- Height (user anchor): ${heightCm} cm`
+      : `- Height: not provided — estimate barefoot standing height carefully from photo proportions`;
   const bmiLine =
-    weightKg && heightCm > 0
+    weightKg && heightCm && heightCm > 0
       ? `- Weight: ${weightKg} kg (BMI ${(weightKg / Math.pow(heightCm / 100, 2)).toFixed(1)})`
-      : `- Weight: not provided`;
+      : weightKg
+        ? `- Weight: ${weightKg} kg`
+        : `- Weight: not provided`;
 
   const trouserEaseCm = department === 'Women' ? 0.5 : 1.4;
   const trouserLine =
@@ -272,7 +401,7 @@ async function callGeminiFitScan(
 
   const promptText = [
     `Measure ${images.length} photo${images.length > 1 ? 's' : ''} (${angleSummary}) for APTUM Fit Profile:`,
-    `- Height (anchor): ${heightCm} cm`,
+    heightLine,
     bmiLine,
     trouserLine,
     buildLine,
@@ -303,12 +432,12 @@ async function callGeminiFitScan(
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const interaction = await ai.interactions.create({
-        model: 'models/gemini-3.5-flash-lite',
+        model: 'gemini-helium',
         input: inputBlocks,
         system_instruction: SYSTEM_INSTRUCTION,
         generation_config: {
-          temperature: 0.1,
-          max_output_tokens: 450,
+          thinking_level: 'low',
+          seed: 42,
         },
         response_format: {
           type: 'text',
@@ -411,25 +540,272 @@ function normalizeIncomingImages(body: AiFitScanPayload): {
   return { images: normalized };
 }
 
+interface AiStylistOutput {
+  headline: string;
+  bestPieces: Array<{
+    name: string;
+    category: 'top' | 'bottom' | 'outerwear';
+    why: string;
+    cutTag: string;
+  }>;
+  colorPalette: Array<{
+    name: string;
+    hex: string;
+    role: 'core' | 'accent' | 'neutral';
+  }>;
+  elevateFormula: {
+    title: string;
+    top: string;
+    bottom: string;
+    layerOrShoe: string;
+    stylingTip: string;
+  };
+}
+
+const ALLOWED_STYLE_VIBES = new Set([
+  'minimalist',
+  'streetwear',
+  'smart-casual',
+  'old-money',
+  'athletic',
+]);
+const ALLOWED_OCCASIONS = new Set(['everyday', 'date', 'office', 'event', 'gym']);
+
+const AI_STYLIST_SCHEMA = {
+  type: 'object',
+  properties: {
+    headline: { type: 'string' },
+    bestPieces: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          category: { type: 'string', enum: ['top', 'bottom', 'outerwear'] },
+          why: { type: 'string' },
+          cutTag: { type: 'string' },
+        },
+        required: ['name', 'category', 'why', 'cutTag'],
+      },
+    },
+    colorPalette: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          hex: { type: 'string' },
+          role: { type: 'string', enum: ['core', 'accent', 'neutral'] },
+        },
+        required: ['name', 'hex', 'role'],
+      },
+    },
+    elevateFormula: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        top: { type: 'string' },
+        bottom: { type: 'string' },
+        layerOrShoe: { type: 'string' },
+        stylingTip: { type: 'string' },
+      },
+      required: ['title', 'top', 'bottom', 'layerOrShoe', 'stylingTip'],
+    },
+  },
+  required: ['headline', 'bestPieces', 'colorPalette', 'elevateFormula'],
+};
+
+const AI_STYLIST_SYSTEM = `You are a friendly, everyday personal stylist. Keep every single word simple, clear, and easy to skim.
+Rules:
+- Use plain everyday clothing names ONLY (examples: "Fitted Polo", "Boxy Tee", "Relaxed Chinos", "Straight Pants", "Baggy Jeans", "Cropped Jacket", "Oxford Shirt").
+- NEVER include brand names, clothing sizes, GSM weights, or technical fabric jargon (no "260gsm", "selvedge", "fine-gauge", "hopsack", "Uniqlo XS", etc.).
+- bestPieces: exactly 3 items (1 top, 1 bottom, 1 outerwear). Keep "why" to 1 short friendly sentence (<= 12 words) explaining why it suits their body shape.
+- colorPalette: 4 or 5 simple easy-to-wear colors with short 1–2 word names (e.g. "Black", "Cream", "Navy", "Olive", "Charcoal") and valid #RRGGBB hex codes.
+- elevateFormula: 1 simple outfit combo (top, bottom, layerOrShoe — 2 to 5 words each) plus 1 short stylingTip (<= 14 words).
+- headline: 1 crisp sentence (<= 12 words).`;
+
+async function callGeminiAiStylist(
+  ai: GoogleGenAI,
+  payload: {
+    department: string;
+    height: number;
+    chest: number;
+    waist: number;
+    hip: number;
+    shoulderWidth: number;
+    inseam: number;
+    torsoLength: number;
+    fitPreference: string;
+    shoulderToWaist: number;
+    torsoToInseam: number;
+    hipToWaist: number;
+    styleVibe: string;
+    occasion: string;
+  }
+): Promise<AiStylistOutput> {
+  const prompt = [
+    `Suggest a simple, flattering outfit guide for this shopper:`,
+    `- Department: ${payload.department} | Fit preference: ${payload.fitPreference}`,
+    `- Body proportions (cm): Height ${payload.height}, Chest ${payload.chest}, Waist ${payload.waist}, Hip ${payload.hip}, Shoulder ${payload.shoulderWidth}, Torso ${payload.torsoLength}, Inseam ${payload.inseam}`,
+    `- Ratios: Shoulder/Waist ${payload.shoulderToWaist}, Torso/Inseam ${payload.torsoToInseam}, Hip/Waist ${payload.hipToWaist}`,
+    `- Style: ${payload.styleVibe} | Occasion: ${payload.occasion}`,
+    `Return valid JSON matching the exact schema.`,
+  ].join('\n');
+
+  const interaction = await ai.interactions.create({
+    model: 'gemini-helium',
+    input: prompt,
+    system_instruction: AI_STYLIST_SYSTEM,
+    generation_config: {
+      thinking_level: 'low',
+      seed: 42,
+    },
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: AI_STYLIST_SCHEMA,
+    },
+    store: false,
+  });
+
+  const rawText = interaction.output_text?.trim();
+  if (!rawText) {
+    throw new Error('Stylist returned an empty response.');
+  }
+
+  const parsed = JSON.parse(rawText) as AiStylistOutput;
+  const safeHex = (hex: unknown, fallback: string) =>
+    typeof hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(hex.trim()) ? hex.trim() : fallback;
+
+  return {
+    headline:
+      typeof parsed.headline === 'string' && parsed.headline.trim()
+        ? parsed.headline.trim().slice(0, 120)
+        : 'Simple pieces tailored to your shape.',
+    bestPieces: Array.isArray(parsed.bestPieces)
+      ? parsed.bestPieces.slice(0, 3).map((p) => ({
+          name: String(p.name || 'Boxy Tee').slice(0, 48),
+          category:
+            p.category === 'bottom' || p.category === 'outerwear' ? p.category : 'top',
+          why: String(p.why || 'Balances your proportions cleanly.').slice(0, 120),
+          cutTag: String(p.cutTag || 'Balanced Fit').slice(0, 28),
+        }))
+      : [],
+    colorPalette: Array.isArray(parsed.colorPalette)
+      ? parsed.colorPalette.slice(0, 5).map((c, idx) => ({
+          name: String(c.name || `Color ${idx + 1}`).slice(0, 24),
+          hex: safeHex(c.hex, '#2c3539'),
+          role: c.role === 'accent' || c.role === 'neutral' ? c.role : 'core',
+        }))
+      : [],
+    elevateFormula: {
+      title: String(parsed.elevateFormula?.title || 'Simple Outfit Combo').slice(0, 48),
+      top: String(parsed.elevateFormula?.top || 'Relaxed Tee').slice(0, 64),
+      bottom: String(parsed.elevateFormula?.bottom || 'Straight Pants').slice(0, 64),
+      layerOrShoe: String(parsed.elevateFormula?.layerOrShoe || 'Cropped Jacket + White Sneakers').slice(0, 80),
+      stylingTip: String(
+        parsed.elevateFormula?.stylingTip || 'Keep the top hem near your hip bone.'
+      ).slice(0, 120),
+    },
+  };
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '18mb' }));
+  app.use((req, res, next) => {
+    if (req.path === '/sw.js') {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    }
+    next();
+  });
 
-  // Privacy-safe server-side dedupe cache: stores ONLY one-way SHA-256 hash + numeric measurements (zero photos)
-  const SERVER_SCAN_CACHE = new Map<string, { scan: CalibratedScanOutput; expiresAt: number }>();
-  const IP_WINDOW_HITS = new Map<string, number[]>();
-  const CACHE_TTL_MS = 15 * 60 * 1000;
-  const MAX_CACHE_ENTRIES = 80;
-  const RATE_WINDOW_MS = 60 * 1000;
-  const MAX_REQUESTS_PER_MIN = 10;
+  // Privacy-safe stability layer: bounded LRU cache (SHA-256 digest -> numeric output only, zero photos),
+  // in-flight request coalescing during traffic spikes, and per-client burst debouncing.
+  const fitScanStability = new FitScanStabilityLayer<CalibratedScanOutput>({
+    maxEntries: 128,
+    ttlMs: 20 * 60 * 1000,
+    debounceMs: 1_200,
+    rateWindowMs: 60 * 1000,
+    maxRequestsPerWindow: 12,
+  });
+
+  const heightEstimateStability = new FitScanStabilityLayer<HeightEstimateOutput>({
+    maxEntries: 128,
+    ttlMs: 20 * 60 * 1000,
+    debounceMs: 800,
+    rateWindowMs: 60 * 1000,
+    maxRequestsPerWindow: 18,
+  });
+
+  const stylistStability = new FitScanStabilityLayer<AiStylistOutput>({
+    maxEntries: 160,
+    ttlMs: 30 * 60 * 1000,
+    debounceMs: 500,
+    rateWindowMs: 60 * 1000,
+    maxRequestsPerWindow: 20,
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
       service: 'aptum-server',
-      model: 'models/gemini-3.5-flash-lite',
+      model: 'gemini-helium',
       aiConfigured: Boolean(resolveGeminiApiKey()),
     });
+  });
+
+  app.post('/api/ai-estimate-height', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as AiFitScanPayload;
+      const { images, error: imageError } = normalizeIncomingImages(body);
+      if (imageError || images.length === 0) {
+        res.status(400).json({ error: imageError || 'Please upload or capture a photo first.' });
+        return;
+      }
+
+      const hasher = crypto.createHash('sha256');
+      for (const img of images) {
+        hasher.update(img.angle);
+        hasher.update(img.base64);
+      }
+      const cacheDigest = hasher.digest('hex');
+      const clientKey = String(req.ip || req.socket?.remoteAddress || 'unknown');
+
+      const outcome = await heightEstimateStability.execute(cacheDigest, clientKey, async () => {
+        const ai = getGeminiClient();
+        if (!ai) {
+          const configErr = new Error(
+            'APTUM AI is not configured yet because GEMINI_API_KEY is missing in Settings > Secrets.'
+          ) as Error & { status?: number };
+          configErr.status = 503;
+          throw configErr;
+        }
+        return callGeminiHeightEstimate(ai, images);
+      });
+
+      if (!outcome.ok) {
+        res.setHeader('Retry-After', String(Math.ceil(outcome.retryAfterMs / 1000)));
+        res.status(outcome.status).json({
+          error: outcome.message,
+          debounced: outcome.reason === 'debounced',
+          retryAfterMs: outcome.retryAfterMs,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        estimated_height_cm: outcome.value.estimated_height_cm,
+        detected_department: outcome.value.detected_department,
+        confidence: outcome.value.confidence,
+        note: outcome.value.note,
+        cached: outcome.source === 'cache',
+      });
+    } catch (err) {
+      const { status, message } = parseErrorStatus(err);
+      res.status(status).json({ error: message });
+    }
   });
 
   app.post('/api/ai-fit-scan', async (req, res) => {
@@ -441,12 +817,16 @@ async function startServer() {
         return;
       }
 
-      const heightCm = Number(body.heightCm);
-      if (!Number.isFinite(heightCm) || heightCm < 120 || heightCm > 230) {
-        res.status(400).json({
-          error: 'Please enter a valid height between 120 cm and 230 cm as a scale anchor.',
-        });
-        return;
+      let heightCm: number | null = null;
+      if (body.heightCm !== undefined && body.heightCm !== null && body.heightCm !== '') {
+        const parsedHeight = Number(body.heightCm);
+        if (!Number.isFinite(parsedHeight) || parsedHeight < 120 || parsedHeight > 230) {
+          res.status(400).json({
+            error: 'Please enter a valid height between 120 cm and 230 cm (or leave blank for AI estimation).',
+          });
+          return;
+        }
+        heightCm = parsedHeight;
       }
 
       let weightKg: number | null = null;
@@ -512,53 +892,139 @@ async function startServer() {
         hasher.update(img.base64);
       }
       const cacheDigest = hasher.digest('hex');
-      const now = Date.now();
-      const cachedHit = SERVER_SCAN_CACHE.get(cacheDigest);
-      if (cachedHit && cachedHit.expiresAt > now) {
-        res.json({ ok: true, scan: cachedHit.scan, cached: true });
-        return;
-      }
+      const clientKey = String(req.ip || req.socket?.remoteAddress || 'unknown');
 
-      // Per-IP burst protection to prevent accidental rapid API spend
-      const ipKey = String(req.ip || req.socket?.remoteAddress || 'unknown');
-      const recentHits = (IP_WINDOW_HITS.get(ipKey) ?? []).filter((t) => now - t < RATE_WINDOW_MS);
-      if (recentHits.length >= MAX_REQUESTS_PER_MIN) {
-        res.status(429).json({
-          error: 'Too many scan requests in a short window. Please wait a moment and try again.',
+      // Execute through the stability layer: LRU cache hit -> in-flight coalescing -> debounce/burst guard -> Gemini API
+      const outcome = await fitScanStability.execute(cacheDigest, clientKey, async () => {
+        const ai = getGeminiClient();
+        if (!ai) {
+          const configErr = new Error(
+            'APTUM AI Fit Scan is not configured yet because GEMINI_API_KEY is missing in Settings > Secrets.'
+          ) as Error & { status?: number };
+          configErr.status = 503;
+          throw configErr;
+        }
+        return callGeminiFitScan(
+          ai,
+          images,
+          heightCm,
+          weightKg,
+          trouserWaistInches,
+          userBuild,
+          department,
+          preference,
+          anchors
+        );
+      });
+
+      if (!outcome.ok) {
+        res.setHeader('Retry-After', String(Math.ceil(outcome.retryAfterMs / 1000)));
+        res.status(outcome.status).json({
+          error: outcome.message,
+          debounced: outcome.reason === 'debounced',
+          retryAfterMs: outcome.retryAfterMs,
         });
         return;
       }
-      recentHits.push(now);
-      IP_WINDOW_HITS.set(ipKey, recentHits);
 
-      const ai = getGeminiClient();
-      if (!ai) {
-        res.status(503).json({
-          error:
-            'APTUM AI Fit Scan is not configured yet because GEMINI_API_KEY is missing in Settings > Secrets.',
-        });
-        return;
-      }
+      res.json({
+        ok: true,
+        scan: outcome.value,
+        cached: outcome.source === 'cache',
+        coalesced: outcome.source === 'coalesced',
+      });
+    } catch (err) {
+      const { status, message } = parseErrorStatus(err);
+      res.status(status).json({ error: message });
+    }
+  });
 
-      const scan = await callGeminiFitScan(
-        ai,
-        images,
-        heightCm,
-        weightKg,
-        trouserWaistInches,
-        userBuild,
+  app.post('/api/ai-stylist', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as {
+        lock?: Record<string, unknown>;
+        ratios?: Record<string, unknown>;
+        styleVibe?: unknown;
+        occasion?: unknown;
+      };
+
+      const lock = body.lock && typeof body.lock === 'object' ? body.lock : {};
+      const ratios = body.ratios && typeof body.ratios === 'object' ? body.ratios : {};
+      const clampNum = (val: unknown, min: number, max: number, fallback: number): number => {
+        const n = Number(val);
+        if (!Number.isFinite(n)) return fallback;
+        return Math.round(Math.max(min, Math.min(max, n)) * 10) / 10;
+      };
+
+      const department =
+        typeof lock.department === 'string' && ALLOWED_DEPARTMENTS.has(lock.department)
+          ? lock.department
+          : 'Unisex';
+      const rawPref = typeof lock.fitPreference === 'string' ? lock.fitPreference : 'regular';
+      const fitPreference =
+        rawPref === 'slim' || rawPref === 'regular' || rawPref === 'relaxed' || rawPref === 'oversized'
+          ? rawPref
+          : 'regular';
+
+      const styleVibe =
+        typeof body.styleVibe === 'string' && ALLOWED_STYLE_VIBES.has(body.styleVibe)
+          ? body.styleVibe
+          : 'minimalist';
+      const occasion =
+        typeof body.occasion === 'string' && ALLOWED_OCCASIONS.has(body.occasion)
+          ? body.occasion
+          : 'everyday';
+
+      const cleanPayload = {
         department,
-        preference,
-        anchors
-      );
+        height: clampNum(lock.height, 135, 215, 172),
+        chest: clampNum(lock.chest, 68, 145, 93),
+        waist: clampNum(lock.waist, 52, 138, 78),
+        hip: clampNum(lock.hip, 72, 145, 95),
+        shoulderWidth: clampNum(lock.shoulderWidth, 32, 58, 43),
+        inseam: clampNum(lock.inseam, 58, 98, 77),
+        torsoLength: clampNum(lock.torsoLength, 38, 62, 51),
+        fitPreference,
+        shoulderToWaist: clampNum(ratios.shoulderToWaist, 0.35, 0.9, 0.55),
+        torsoToInseam: clampNum(ratios.torsoToInseam, 0.45, 0.95, 0.67),
+        hipToWaist: clampNum(ratios.hipToWaist, 0.85, 1.75, 1.22),
+        styleVibe,
+        occasion,
+      };
 
-      if (SERVER_SCAN_CACHE.size >= MAX_CACHE_ENTRIES) {
-        const oldestKey = SERVER_SCAN_CACHE.keys().next().value;
-        if (oldestKey) SERVER_SCAN_CACHE.delete(oldestKey);
+      const cacheDigest = crypto
+        .createHash('sha256')
+        .update(JSON.stringify(cleanPayload))
+        .digest('hex');
+      const clientKey = String(req.ip || req.socket?.remoteAddress || 'unknown');
+
+      const outcome = await stylistStability.execute(cacheDigest, clientKey, async () => {
+        const ai = getGeminiClient();
+        if (!ai) {
+          const configErr = new Error(
+            'APTUM AI Stylist is not configured yet because GEMINI_API_KEY is missing.'
+          ) as Error & { status?: number };
+          configErr.status = 503;
+          throw configErr;
+        }
+        return callGeminiAiStylist(ai, cleanPayload);
+      });
+
+      if (!outcome.ok) {
+        res.setHeader('Retry-After', String(Math.ceil(outcome.retryAfterMs / 1000)));
+        res.status(outcome.status).json({
+          error: outcome.message,
+          debounced: outcome.reason === 'debounced',
+          retryAfterMs: outcome.retryAfterMs,
+        });
+        return;
       }
-      SERVER_SCAN_CACHE.set(cacheDigest, { scan, expiresAt: now + CACHE_TTL_MS });
 
-      res.json({ ok: true, scan });
+      res.json({
+        ok: true,
+        blueprint: outcome.value,
+        cached: outcome.source === 'cache',
+      });
     } catch (err) {
       const { status, message } = parseErrorStatus(err);
       res.status(status).json({ error: message });
@@ -590,8 +1056,52 @@ async function startServer() {
     try {
       const { createServer: createViteServer } = await import('vite');
       const vite = await createViteServer({
-        server: { middlewareMode: true, hmr: false },
+        server: { middlewareMode: true, hmr: false, ws: false },
         appType: 'spa',
+      });
+      // HMR is disabled in preview; provide Vite's CSS/hot-context exports without opening a dead HMR WebSocket
+      app.get('/@vite/client', (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url) { return url; }
+export class ErrorOverlay extends HTMLElement {}
+`);
       });
       app.use(vite.middlewares);
     } catch (err) {

@@ -89,28 +89,37 @@ const TOKEN_SYNONYMS: Record<string, string[]> = {
   babytee: ['baby tee', 'crop', 'cropped', 'fitted', 'tee'],
   midriff: ['crop', 'cropped', 'baby tee'],
 
-  // Shirts / Button-ups
-  shirt: ['shirt', 'tee', 'tshirt', 'top', 'buttonup', 'blouse'],
-  shirts: ['shirt', 'tee', 'tshirt', 'top', 'buttonup', 'blouse'],
+  // Shirts / Button-ups / Henleys
+  shirt: ['shirt', 'tee', 'tshirt', 'top', 'buttonup', 'blouse', 'henley'],
+  shirts: ['shirt', 'tee', 'tshirt', 'top', 'buttonup', 'blouse', 'henley'],
+  henley: ['henley'],
+  henleys: ['henley'],
   buttonup: ['button up', 'button down', 'shirt', 'oxford', 'poplin', 'blouse', 'linen shirt'],
   buttondown: ['button up', 'button down', 'shirt', 'oxford', 'poplin'],
   polo: ['polo', 'collar'],
-  longsleeve: ['long sleeve', 'long sleeved', 'sweater', 'cardigan', 'hoodie', 'crewneck'],
-  shortsleeve: ['short sleeve', 'short sleeved', 'tee', 't shirt', 'polo'],
+  longsleeve: ['long sleeve', 'long sleeved', 'henley', 'sweater', 'cardigan', 'hoodie', 'crewneck'],
+  shortsleeve: ['short sleeve', 'short sleeved', 'tee', 't shirt', 'polo', 'henley'],
 
-  // Bottoms: Trousers / Jeans / Shorts / Skirts
+  // Bottoms: Trousers / Jeans / Shorts / Skirts / Sweats
   pants: ['pant', 'trouser', 'chino', 'jean', 'jogger', 'legging', 'sweatpant', 'cargo'],
   pant: ['pant', 'trouser', 'chino', 'jean', 'jogger', 'legging', 'sweatpant', 'cargo'],
   trousers: ['trouser', 'pant', 'chino', 'tailored', 'wide leg'],
   trouser: ['trouser', 'pant', 'chino', 'tailored', 'wide leg'],
   jeans: ['jean', 'denim', 'straight', 'baggy', 'wide'],
   jean: ['jean', 'denim'],
-  joggers: ['jogger', 'sweatpant', 'track', 'fleece', 'lounge'],
-  sweatpants: ['sweatpant', 'jogger', 'track', 'fleece', 'lounge'],
+  joggers: ['jogger', 'sweatpant', 'sweat pant', 'track', 'fleece', 'lounge'],
+  sweatpants: ['sweatpant', 'sweat pant', 'jogger', 'track', 'fleece', 'lounge'],
+  sweatpant: ['sweatpant', 'sweat pant', 'jogger', 'track', 'fleece', 'lounge'],
+  sweats: ['sweatpant', 'sweat pant', 'sweatshort', 'sweat short', 'jogger', 'fleece', 'sweatshirt', 'hoodie'],
+  sweat: ['sweatpant', 'sweat pant', 'sweatshort', 'sweat short', 'jogger', 'fleece', 'sweatshirt', 'hoodie'],
+  sweatshorts: ['sweatshort', 'sweat short', 'fleece short'],
   leggings: ['legging', 'tight', 'sculpt', 'active', 'align'],
   short: ['shorts', 'bermuda', 'jorts'],
   shorts: ['shorts', 'bermuda', 'jorts'],
-  jorts: ['shorts', 'jorts', 'denim short'],
+  jorts: ['jorts', 'jort', 'denim short', 'jean short'],
+  jort: ['jorts', 'jort', 'denim short', 'jean short'],
+  jeanshorts: ['denim short', 'jean short', 'jorts', 'jort'],
+  denimshorts: ['denim short', 'jean short', 'jorts', 'jort'],
   bermudas: ['shorts', 'bermuda'],
   bermuda: ['shorts', 'bermuda'],
   skirt: ['skirt', 'skort', 'miniskirt'],
@@ -273,6 +282,9 @@ function prepareQueryTokens(rawQuery: string): {
     .replace(/\bshort sleeve\b/g, 'shortsleeve')
     .replace(/\bshort sleeved\b/g, 'shortsleeve')
     .replace(/\bmini skirt\b/g, 'miniskirt')
+    .replace(/\bjean shorts\b/g, 'jeanshorts')
+    .replace(/\bjeans shorts\b/g, 'jeanshorts')
+    .replace(/\bdenim shorts\b/g, 'denimshorts')
     .replace(/\bgoing out\b/g, 'goingout');
 
   const rawTokens = preparedQuery.split(' ').filter((t) => t.length > 0);

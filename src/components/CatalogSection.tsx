@@ -8,6 +8,7 @@ import {
   Ruler,
   Search,
   SlidersHorizontal,
+  Sparkles,
   UserPlus,
   Users,
   X,
@@ -18,6 +19,7 @@ import {
   searchCatalogProducts,
 } from '../lib/catalogSearch';
 import { getAvailableColors } from '../lib/colorSwatches';
+import { runViewTransition, triggerHaptic } from '../lib/microInteractions';
 import {
   cleanFabricText,
   compareBodyProfileToChart,
@@ -26,9 +28,23 @@ import {
   resolveChartsForProduct,
   sanitizeRetailerUrl,
 } from '../lib/sizingEngine';
+import {
+  CATALOG_GROUP_ORDER,
+  type CatalogGroup,
+  compareByAlphabetical,
+  getBuildDisplayLabel,
+  getCategoryStyleGuidance,
+  productMatchesCatalogGroup,
+  scoreProductForProfile,
+  sortByPopularityThenAlphabetical,
+  sortByStyleThenAlphabetical,
+} from '../lib/styleRecommendations';
+import type { DynamicBrandOffsetState } from '../lib/brandCalibration';
+import { evaluateGarmentFit } from '../lib/fitEngine';
 import { STUDIO_ASSETS } from '../lib/studioLookbook';
 import type {
   Brand,
+  CatalogFitOutcome,
   FitProfile,
   Measurement,
   Product,
@@ -49,25 +65,24 @@ interface CatalogSectionProps {
   profiles: FitProfile[];
   isSessionOnlyProfile?: boolean;
   savedIds: string[];
+  dynamicBrandOffsets?: DynamicBrandOffsetState;
+  feedbackBySku?: Record<string, CatalogFitOutcome>;
+  onSubmitFitFeedback?: (payload: {
+    product: Product;
+    brandName: string;
+    sizeSelected: string;
+    outcome: CatalogFitOutcome;
+  }) => void;
   onToggleSave: (productId: string) => void;
   onSelectProduct: (product: Product) => void;
   onOpenProfile: () => void;
   onSelectProfile: (profileId: string) => void;
   onOpenAiScan: () => void;
+  externalSearch?: { query: string; nonce: number } | null;
 }
 
-const CATEGORY_ORDER = [
-  'Tops',
-  'Button-ups',
-  'Shorts',
-  'Trousers',
-  'Outerwear',
-  'Dresses',
-  'Skirts',
-];
-
-const CATEGORY_META: Record<
-  string,
+const GROUP_META: Record<
+  CatalogGroup,
   {
     displayTitle: string;
     subtitle: string;
@@ -76,46 +91,28 @@ const CATEGORY_META: Record<
   }
 > = {
   Tops: {
-    displayTitle: 'Tops & T-Shirts',
-    subtitle: 'Slim tees, crewnecks, polos & everyday knits',
+    displayTitle: 'Tops',
+    subtitle: 'Tees, tanks, button-ups, polos & knits',
     menCover: STUDIO_ASSETS.navySlimTee,
     womenCover: STUDIO_ASSETS.whiteCrewTee,
   },
-  'Button-ups': {
-    displayTitle: 'Button-ups & Shirts',
-    subtitle: 'Oxfords, linen, poplin & camp-collar shirts',
-    menCover: STUDIO_ASSETS.oxfordBlueShirt,
-    womenCover: STUDIO_ASSETS.whitePoplinShirt,
-  },
-  Shorts: {
-    displayTitle: 'Shorts',
-    subtitle: 'Chino, athletic, running & denim shorts',
-    menCover: STUDIO_ASSETS.khakiChinoShorts,
-    womenCover: STUDIO_ASSETS.denimShorts,
-  },
-  Trousers: {
-    displayTitle: 'Trousers & Jeans',
-    subtitle: 'Chinos, tailored pants, denim & joggers',
+  Bottoms: {
+    displayTitle: 'Bottoms',
+    subtitle: 'Jeans, trousers, chinos & shorts',
     menCover: STUDIO_ASSETS.khakiChinoTrousers,
     womenCover: STUDIO_ASSETS.charcoalTrousers,
   },
-  Outerwear: {
-    displayTitle: 'Outerwear & Jackets',
-    subtitle: 'Blazers, overshirts, zip jackets & parkas',
+  Jackets: {
+    displayTitle: 'Jackets',
+    subtitle: 'Blazers, bombers, overshirts & outerwear',
     menCover: STUDIO_ASSETS.utilityOvershirt,
     womenCover: STUDIO_ASSETS.blackTailoredBlazer,
   },
   Dresses: {
     displayTitle: 'Dresses',
-    subtitle: 'Midi, linen, shirt & occasion silhouettes',
+    subtitle: 'Midi, satin, shirt dresses & skirts',
     menCover: STUDIO_ASSETS.neutralLinenDress,
     womenCover: STUDIO_ASSETS.satinMidiDress,
-  },
-  Skirts: {
-    displayTitle: 'Skirts',
-    subtitle: 'Tailored midi & everyday woven skirts',
-    menCover: STUDIO_ASSETS.midiSkirt,
-    womenCover: STUDIO_ASSETS.midiSkirt,
   },
 };
 
@@ -138,21 +135,27 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
   profiles,
   isSessionOnlyProfile = false,
   savedIds,
+  dynamicBrandOffsets,
+  feedbackBySku,
+  onSubmitFitFeedback,
   onToggleSave,
   onSelectProduct,
   onOpenProfile,
   onSelectProfile,
   onOpenAiScan,
+  externalSearch,
 }) => {
   const [search, setSearch] = useState('');
   const [brandFilter, setBrandFilter] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<'' | CatalogGroup>('');
   const [fitCutFilter, setFitCutFilter] = useState<FitCutFilter>('');
   const [departmentScope, setDepartmentScope] = useState<CatalogDepartmentScope>(() =>
     profile?.department === 'Men' || profile?.department === 'Women' ? profile.department : 'all'
   );
   const [statusFilter, setStatusFilter] = useState<'' | PublicSizingStatus>('');
-  const [sortBy, setSortBy] = useState<'featured' | 'low' | 'high' | 'brand'>('featured');
+  const [sortBy, setSortBy] = useState<'popular' | 'recommended' | 'az' | 'low' | 'high' | 'brand'>(
+    'popular'
+  );
   const [selectedColors, setSelectedColors] = useState<Record<string, string>>({});
   const [visibleCount, setVisibleCount] = useState<number>(12);
 
@@ -160,17 +163,29 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
     setVisibleCount(12);
   }, [search, brandFilter, categoryFilter, fitCutFilter, departmentScope, statusFilter, sortBy]);
 
-  // Keep department synced with active profile without dumping into an uncategorized list
+  useEffect(() => {
+    if (!externalSearch?.query) return;
+    setBrandFilter('');
+    setCategoryFilter('');
+    setFitCutFilter('');
+    setStatusFilter('');
+    setSearch(externalSearch.query);
+    setSortBy('popular');
+  }, [externalSearch]);
+
+  // Keep department synced with active profile; default sort stays Most popular brands
   useEffect(() => {
     if (profile?.department === 'Men' || profile?.department === 'Women') {
       setDepartmentScope(profile.department);
       setBrandFilter('');
       setCategoryFilter('');
       setFitCutFilter('');
+      setSortBy('popular');
     } else if (!profile) {
       setDepartmentScope('all');
+      setSortBy('popular');
     }
-  }, [profile?.department, profile]);
+  }, [profile?.department, profile?.profile_id, profile]);
 
   const brandById = useMemo(() => new Map(brands.map((b) => [b.brand_id, b])), [brands]);
   const savedSet = useMemo(() => new Set(savedIds), [savedIds]);
@@ -193,7 +208,8 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
         hasProfileMeasurements && resolved.bodyChart
           ? compareBodyProfileToChart(resolved.bodyChart, measurements, profile, product.category)
           : null;
-      return { product, brandName, resolved, sizingStatus, bodyMatch };
+      const styleScore = scoreProductForProfile(product, profile);
+      return { product, brandName, resolved, sizingStatus, bodyMatch, styleScore };
     });
   }, [publishedProducts, brandById, charts, measurements, profile, hasProfileMeasurements]);
 
@@ -213,39 +229,30 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
     [scopedEnriched]
   );
 
-  const orderedCategories = useMemo(() => {
-    const present = Array.from(new Set(scopedEnriched.map((e) => e.product.category)));
-    return present.sort((a, b) => {
-      const ia = CATEGORY_ORDER.indexOf(a);
-      const ib = CATEGORY_ORDER.indexOf(b);
-      if (ia !== -1 && ib !== -1) return ia - ib;
-      if (ia !== -1) return -1;
-      if (ib !== -1) return 1;
-      return a.localeCompare(b);
+  const orderedGroups = useMemo<CatalogGroup[]>(() => {
+    return CATALOG_GROUP_ORDER.filter((group) => {
+      const count = scopedEnriched.filter((e) => productMatchesCatalogGroup(e.product, group)).length;
+      if (departmentScope === 'Men' && group === 'Dresses' && count <= 1) return false;
+      return count > 0;
     });
-  }, [scopedEnriched]);
+  }, [scopedEnriched, departmentScope]);
 
   const categorySummaries = useMemo(() => {
-    return orderedCategories.map((cat) => {
-      const items = scopedEnriched.filter((e) => e.product.category === cat);
+    return orderedGroups.map((group) => {
+      const items = scopedEnriched.filter((e) => productMatchesCatalogGroup(e.product, group));
       const brandCount = new Set(items.map((e) => e.brandName)).size;
-      const meta = CATEGORY_META[cat];
-      const coverImage =
-        meta
-          ? departmentScope === 'Men'
-            ? meta.menCover
-            : meta.womenCover
-          : STUDIO_ASSETS.whiteCrewTee;
+      const meta = GROUP_META[group];
+      const coverImage = departmentScope === 'Men' ? meta.menCover : meta.womenCover;
       return {
-        category: cat,
-        displayTitle: meta?.displayTitle ?? cat,
-        subtitle: meta?.subtitle ?? `${brandCount} brands available`,
+        group,
+        displayTitle: meta.displayTitle,
+        subtitle: meta.subtitle,
         count: items.length,
         brandCount,
         coverImage,
       };
     });
-  }, [orderedCategories, scopedEnriched, departmentScope]);
+  }, [orderedGroups, scopedEnriched, departmentScope]);
 
   const isViewingItems = Boolean(
     categoryFilter || brandFilter || search.trim() || fitCutFilter || statusFilter
@@ -257,7 +264,7 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
     const applyDropdownFilters = (source: typeof scopedEnriched) =>
       source.filter(({ product, brandName, sizingStatus }) => {
         if (brandFilter && brandName !== brandFilter) return false;
-        if (categoryFilter && product.category !== categoryFilter) return false;
+        if (categoryFilter && !productMatchesCatalogGroup(product, categoryFilter)) return false;
         if (fitCutFilter && !matchesFitCutFilter(product, fitCutFilter)) return false;
         if (statusFilter && sizingStatus !== statusFilter) return false;
         return true;
@@ -289,25 +296,30 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
       }
     }
 
-    const sorted = [...resultItems];
+    let sorted = [...resultItems];
     if (sortBy === 'low') {
-      sorted.sort(
-        (a, b) =>
+      sorted.sort((a, b) => {
+        const diff =
           (a.product.price ?? Number.POSITIVE_INFINITY) -
-          (b.product.price ?? Number.POSITIVE_INFINITY)
-      );
+          (b.product.price ?? Number.POSITIVE_INFINITY);
+        return diff !== 0 ? diff : compareByAlphabetical(a, b);
+      });
     } else if (sortBy === 'high') {
-      sorted.sort((a, b) => (b.product.price ?? -1) - (a.product.price ?? -1));
+      sorted.sort((a, b) => {
+        const diff = (b.product.price ?? -1) - (a.product.price ?? -1);
+        return diff !== 0 ? diff : compareByAlphabetical(a, b);
+      });
     } else if (sortBy === 'brand') {
-      sorted.sort((a, b) => a.brandName.localeCompare(b.brandName));
+      sorted.sort((a, b) => {
+        const brandCmp = a.brandName.localeCompare(b.brandName, undefined, { sensitivity: 'base' });
+        return brandCmp !== 0 ? brandCmp : compareByAlphabetical(a, b);
+      });
+    } else if (sortBy === 'az') {
+      sorted.sort(compareByAlphabetical);
+    } else if (sortBy === 'recommended' && profile) {
+      sorted = sortByStyleThenAlphabetical(sorted);
     } else if (!trimmedSearch) {
-      const rank = (cov: (typeof sorted)[number]['resolved']['coverageType']) => {
-        if (cov === 'product_garment') return 0;
-        if (cov === 'brand_chart') return 1;
-        if (cov === 'guide_only') return 2;
-        return 3;
-      };
-      sorted.sort((a, b) => rank(a.resolved.coverageType) - rank(b.resolved.coverageType));
+      sorted = sortByPopularityThenAlphabetical(sorted);
     }
     return { filtered: sorted, isClosestSearchMatch: isClosestMatch };
   }, [
@@ -320,28 +332,37 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
     fitCutFilter,
     statusFilter,
     sortBy,
+    profile,
   ]);
 
   const clearToCategoryHub = () => {
-    setSearch('');
-    setBrandFilter('');
-    setCategoryFilter('');
-    setFitCutFilter('');
-    setStatusFilter('');
-    setSortBy('featured');
-    setVisibleCount(12);
+    triggerHaptic('tap');
+    runViewTransition(() => {
+      setSearch('');
+      setBrandFilter('');
+      setCategoryFilter('');
+      setFitCutFilter('');
+      setStatusFilter('');
+      setSortBy('popular');
+      setVisibleCount(12);
+    });
   };
 
   const visibleItems = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
   const hasMoreItems = filtered.length > visibleCount;
 
   const activeViewTitle = categoryFilter
-    ? CATEGORY_META[categoryFilter]?.displayTitle ?? categoryFilter
+    ? GROUP_META[categoryFilter].displayTitle
     : brandFilter
       ? brandFilter
       : search.trim()
         ? `Results for "${search.trim()}"`
         : 'Filtered pieces';
+
+  const activeCategoryGuidance = useMemo(
+    () => (categoryFilter && profile ? getCategoryStyleGuidance(categoryFilter, profile) : null),
+    [categoryFilter, profile]
+  );
 
   const departmentLabel =
     departmentScope === 'Men'
@@ -392,9 +413,12 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => {
-                  setDepartmentScope(tab.id);
-                  setBrandFilter('');
-                  setCategoryFilter('');
+                  triggerHaptic('tap');
+                  runViewTransition(() => {
+                    setDepartmentScope(tab.id);
+                    setBrandFilter('');
+                    setCategoryFilter('');
+                  });
                 }}
                 className={`whitespace-nowrap rounded-md px-4 py-1.5 font-medium transition-colors ${
                   departmentScope === tab.id
@@ -559,10 +583,16 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
               <select
                 aria-label="Sort products"
                 value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as 'featured' | 'low' | 'high' | 'brand')}
+                onChange={(e) =>
+                  setSortBy(
+                    e.target.value as 'popular' | 'recommended' | 'az' | 'low' | 'high' | 'brand'
+                  )
+                }
                 className="h-11 rounded-lg border border-[#23232c] bg-[#121217] px-3.5 text-sm text-[#f5f5f7] focus:border-[#60a5fa] focus:outline-none"
               >
-                <option value="featured">Verified first</option>
+                <option value="popular">Most popular brands</option>
+                {profile && <option value="recommended">Best fitting styles</option>}
+                <option value="az">Alphabetical: A–Z</option>
                 <option value="low">Price: low to high</option>
                 <option value="high">Price: high to low</option>
                 <option value="brand">Brand: A–Z</option>
@@ -571,20 +601,28 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
           )}
         </div>
 
-        {/* LEVEL 1: ORGANIZED CATEGORY HUB */}
+        {/* LEVEL 1: FOUR CLEAN CATEGORY OPTIONS */}
         {!isViewingItems ? (
           <div className="mt-8 space-y-11">
-            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            <div
+              className={`grid grid-cols-1 gap-5 sm:grid-cols-2 ${
+                categorySummaries.length >= 4 ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
+              }`}
+            >
               {categorySummaries.map((cat) => (
                 <div
-                  key={cat.category}
+                  key={cat.group}
                   role="button"
                   tabIndex={0}
-                  onClick={() => setCategoryFilter(cat.category)}
+                  onClick={() => {
+                    triggerHaptic('tap');
+                    runViewTransition(() => setCategoryFilter(cat.group));
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      setCategoryFilter(cat.category);
+                      triggerHaptic('tap');
+                      runViewTransition(() => setCategoryFilter(cat.group));
                     }
                   }}
                   className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-[#23232c] bg-[#121217] text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-[#60a5fa]/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#60a5fa]"
@@ -631,7 +669,10 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
                   <button
                     key={brandName}
                     type="button"
-                    onClick={() => setBrandFilter(brandName)}
+                    onClick={() => {
+                      triggerHaptic('tap');
+                      runViewTransition(() => setBrandFilter(brandName));
+                    }}
                     className="whitespace-nowrap rounded-lg border border-[#23232c] bg-[#121217] px-3.5 py-2 text-xs font-medium text-[#f5f5f7] transition-colors hover:border-[#60a5fa] hover:bg-[#191920] hover:text-[#ffffff]"
                   >
                     {brandName}
@@ -645,18 +686,23 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
           <div className="mt-6">
             {/* Quick Category Switcher Row */}
             <div className="flex flex-wrap items-center gap-2 border-b border-[#23232c] pb-4">
-              {orderedCategories.map((cat) => (
+              {orderedGroups.map((group) => (
                 <button
-                  key={cat}
+                  key={group}
                   type="button"
-                  onClick={() => setCategoryFilter(categoryFilter === cat ? '' : cat)}
+                  onClick={() => {
+                    triggerHaptic('tap');
+                    runViewTransition(() =>
+                      setCategoryFilter(categoryFilter === group ? '' : group)
+                    );
+                  }}
                   className={`whitespace-nowrap rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                    categoryFilter === cat
+                    categoryFilter === group
                       ? 'border-[#ffffff] bg-[#ffffff] text-[#09090b]'
                       : 'border-[#23232c] bg-[#121217] text-[#a1a1aa] hover:border-[#60a5fa]/60 hover:text-[#ffffff]'
                   }`}
                 >
-                  {CATEGORY_META[cat]?.displayTitle ?? cat}
+                  {GROUP_META[group].displayTitle}
                 </button>
               ))}
               <button
@@ -667,6 +713,19 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
                 Reset
               </button>
             </div>
+
+            {activeCategoryGuidance && sortBy === 'recommended' && !search.trim() && (
+              <div className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-[#23232c] bg-[#121217] px-4 py-2.5 text-xs text-[#a1a1aa]">
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#60a5fa]" />
+                <span>
+                  Ordered for your{' '}
+                  <strong className="font-semibold text-[#f5f5f7]">
+                    {getBuildDisplayLabel(profile)}
+                  </strong>
+                  {' — '}popular {activeCategoryGuidance.recommendedTypes[0].toLowerCase()} &amp; flattering cuts first, then A–Z.
+                </span>
+              </div>
+            )}
 
             {filtered.length === 0 ? (
               <div className="mt-8 rounded-xl border border-[#23232c] bg-[#121217] px-6 py-14 text-center">
@@ -706,6 +765,19 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
                   {visibleItems.map(({ product, brandName, resolved, bodyMatch }) => {
                     const isSaved = savedSet.has(product.product_id);
                     const safeUrl = sanitizeRetailerUrl(product.product_url);
+                    const fitEval =
+                      hasProfileMeasurements && bodyMatch
+                        ? evaluateGarmentFit(
+                            product,
+                            brandName,
+                            bodyMatch,
+                            profile,
+                            dynamicBrandOffsets
+                          )
+                        : null;
+                    const displayRecSize =
+                      fitEval?.recommendedSize ?? bodyMatch?.recommended_size ?? null;
+                    const recordedOutcome = feedbackBySku?.[product.product_id] ?? null;
                     const coverageLabel =
                       resolved.coverageType === 'product_garment'
                         ? 'Verified garment chart'
@@ -790,28 +862,37 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
                             <ColorSwatches
                               colors={getAvailableColors(product)}
                               selectedColor={selectedColors[product.product_id] ?? null}
-                              onSelectColor={(color) =>
+                              onSelectColor={(color) => {
+                                triggerHaptic('tap');
                                 setSelectedColors((prev) => ({
                                   ...prev,
                                   [product.product_id]:
                                     prev[product.product_id] === color ? '' : color,
-                                }))
-                              }
+                                }));
+                              }}
                               size="sm"
                               showLabel
                             />
                           </div>
 
-                          <div className="mb-4 mt-3 flex items-center justify-between gap-2 text-xs">
-                            {bodyMatch?.status === 'matched' && bodyMatch.recommended_size ? (
-                              <span className="font-medium text-[#d4d4dc]">
-                                Your fit:{' '}
-                                <span className="font-mono font-semibold text-[#60a5fa] tabular-nums">
-                                  {bodyMatch.recommended_size}
+                          <div className="mb-4 mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            {bodyMatch?.status === 'matched' && displayRecSize ? (
+                              <>
+                                <span className="font-medium text-[#d4d4dc]">
+                                  Fit locked:{' '}
+                                  <span className="font-mono font-semibold text-[#60a5fa] tabular-nums">
+                                    {displayRecSize}
+                                  </span>
                                 </span>
-                              </span>
+                                {fitEval && (
+                                  <span className="font-mono text-[11px] text-[#9c9cab] tabular-nums">
+                                    {fitEval.confidenceScore}%
+                                    {fitEval.compactEaseCue ? ` · ${fitEval.compactEaseCue}` : ''}
+                                  </span>
+                                )}
+                              </>
                             ) : bodyMatch?.status === 'abstained' ? (
-                              <span className="font-medium text-[#fbbf24]">Outside range</span>
+                              <span className="font-medium text-[#fbbf24]">Check fit details</span>
                             ) : (
                               <span className="text-[#7e7e8c]">{coverageLabel}</span>
                             )}
@@ -827,7 +908,7 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
                                 onClick={() => onSelectProduct(product)}
                                 className="text-[#a1a1aa] underline decoration-[#343442] underline-offset-4 hover:text-[#ffffff] hover:decoration-[#ffffff]"
                               >
-                                Size chart
+                                Fit &amp; details
                               </button>
                               {safeUrl && (
                                 <a
@@ -836,12 +917,53 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
                                   rel="noopener noreferrer"
                                   className="inline-flex items-center gap-1 font-semibold text-[#60a5fa] hover:text-[#93c5fd]"
                                 >
-                                  <span>Shop item</span>
+                                  <span>Shop</span>
                                   <ExternalLink className="h-3 w-3" />
                                 </a>
                               )}
                             </div>
                           </div>
+
+                          {onSubmitFitFeedback && (
+                            <div className="mt-3 flex flex-wrap items-center gap-1 border-t border-[#1b1b22] pt-2.5">
+                              {(
+                                [
+                                  { id: 'fits_small', label: 'Fits Small' },
+                                  { id: 'perfect_fit', label: 'Perfect Fit' },
+                                  { id: 'fits_large', label: 'Fits Large' },
+                                  { id: 'returned', label: 'Returned' },
+                                ] as const
+                              ).map((opt) => {
+                                const isActive = recordedOutcome === opt.id;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => {
+                                      triggerHaptic('lock');
+                                      onSubmitFitFeedback({
+                                        product,
+                                        brandName,
+                                        sizeSelected: displayRecSize ?? 'Unknown',
+                                        outcome: opt.id,
+                                      });
+                                    }}
+                                    className={`flex-1 whitespace-nowrap rounded px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                                      isActive
+                                        ? opt.id === 'perfect_fit'
+                                          ? 'bg-[#34d399]/18 text-[#34d399]'
+                                          : opt.id === 'returned'
+                                            ? 'bg-[#f87171]/18 text-[#fca5a5]'
+                                            : 'bg-[#fbbf24]/18 text-[#fcd34d]'
+                                        : 'bg-[#17171f] text-[#8d8d9c] hover:bg-[#22222e] hover:text-[#f5f5f7]'
+                                    }`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       </article>
                     );

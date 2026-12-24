@@ -43,3 +43,136 @@
     font-variant-numeric: tabular-nums;
   }
 }
+
+/* Native View Transitions API: crisp architectural crossfade + subtle depth shift */
+::view-transition-old(root) {
+  animation: aptum-vt-out 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+::view-transition-new(root) {
+  animation: aptum-vt-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes aptum-vt-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes aptum-vt-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Radial Scan Pulse — compositor-only transform & opacity */
+@keyframes aptum-radial-expand {
+  0% {
+    transform: scale(0.42);
+    opacity: 0.85;
+  }
+  75% {
+    opacity: 0.22;
+  }
+  100% {
+    transform: scale(1.28);
+    opacity: 0;
+  }
+}
+
+@keyframes aptum-radial-rotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes aptum-lock-settle {
+  0% {
+    transform: scale(0.96);
+    opacity: 0.6;
+  }
+  55% {
+    transform: scale(1.015);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes aptum-drawer-in {
+  from {
+    transform: translateX(28px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes aptum-panel-enter {
+  from {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.aptum-radial-ring {
+  animation: aptum-radial-expand 1.65s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.aptum-radial-ring-delayed {
+  animation: aptum-radial-expand 1.65s cubic-bezier(0.16, 1, 0.3, 1) 0.55s infinite;
+  will-change: transform, opacity;
+}
+
+.aptum-radial-sweep {
+  animation: aptum-radial-rotate 6s linear infinite;
+  will-change: transform;
+}
+
+.aptum-lock-settle {
+  animation: aptum-lock-settle 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.aptum-drawer-in {
+  animation: aptum-drawer-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.aptum-panel-enter {
+  animation: aptum-panel-enter 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root),
+  .aptum-radial-ring,
+  .aptum-radial-ring-delayed,
+  .aptum-radial-sweep,
+  .aptum-lock-settle,
+  .aptum-drawer-in,
+  .aptum-panel-enter {
+    animation: none !important;
+  }
+}
+

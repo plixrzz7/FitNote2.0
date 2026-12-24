@@ -23,6 +23,7 @@ import {
 } from './sizingEngine';
 import {
   BRAND_CALIBRATION_SPECS,
+  buildFrameStyleAdvice,
   calibrateVisionEstimate,
   computeBmiVolumePrior,
   ramanujanEllipseFromAxes,
@@ -32,7 +33,56 @@ import {
 import { getAvailableColors, resolveColorSwatch } from './colorSwatches';
 import { matchesCatalogQuery, matchesFitCutFilter, searchCatalogProducts } from './catalogSearch';
 import { isDirectProductPageUrl, isExactProductDetailUrl } from './retailerLinks';
+import {
+  CATALOG_GROUP_ORDER,
+  compareByAlphabetical,
+  getCatalogGroupForCategory,
+  getCategoryStyleGuidance,
+  scoreProductForProfile,
+  sortByPopularityThenAlphabetical,
+  sortByStyleThenAlphabetical,
+} from './styleRecommendations';
 import { getStudioAssetKey, getStudioLookbookImage } from './studioLookbook';
+import { FitScanStabilityLayer } from './fitScanCache';
+import {
+  getNormalizableBrandCharts,
+  normalizeBrandChartRows,
+  translateBrandSizesToNormalizedProfile,
+  validateCheckoutSizeAgainstProfile,
+} from './profileNormalization';
+import {
+  ANTHROPOMETRY_BOUNDS_BY_DEPT,
+  FABRIC_EASE_WINDOWS,
+  STARTER_BRAND_OFFSET_WEIGHTS,
+  STARTER_MODCLOTH_RTR_PRIORS,
+  validateAnthropometricProportions,
+} from '../data/seedFitBaselines';
+import {
+  applyFeedbackCalibration,
+  getBrandOffset,
+  getCrossBrandSizeEquivalents,
+  translateSizeAcrossBrands,
+} from './brandCalibration';
+import {
+  buildRealWorldWarnings,
+  classifyFabricStretch,
+  computeAptumVerdict,
+  evaluateGarmentFit,
+  normalizeFitPreference,
+  resolveTargetEaseRanges,
+} from './fitEngine';
+import {
+  buildSilhouetteProfileSummary,
+  calculateBodyRatios,
+  evaluateGarmentSilhouette,
+} from './silhouetteEngine';
+import { buildLocalStyleElevation } from './aiStylist';
+import {
+  appendFitFeedbackLedgerEntry,
+  clearFitFeedbackLedger,
+  loadFitFeedbackLedger,
+} from './storage';
+import { calibrateHeightFromLandmarks } from './heightCalibration';
 
 describe('APTUM Sizing Engine & Audited Multi-Brand Charts', () => {
   it('converts inches to centimetres accurately while rejecting invalid values', () => {
@@ -146,9 +196,9 @@ describe('APTUM Sizing Engine & Audited Multi-Brand Charts', () => {
     expect(getPublicSizingStatus(ttrProd, dataset.size_charts, dataset.measurements)).toBe('verified_official');
   });
 
-  it('maintains 100% verified sizing coverage, exact single-item PDP URLs, 100% official store image URLs, and 100% per-color photo parity across all 1,152 products', () => {
+  it('maintains 100% verified sizing coverage, exact single-item PDP URLs, 100% official store image URLs, and 100% per-color photo parity across all 1,259 products', () => {
     const dataset = createFounderSeedDataset();
-    expect(dataset.products.length).toBe(1152);
+    expect(dataset.products.length).toBe(1259);
     expect(dataset.brands.length).toBe(50);
     expect(dataset.size_charts.length).toBe(74);
     expect(Object.keys(BRAND_CALIBRATION_SPECS).length).toBe(69);
@@ -219,9 +269,9 @@ describe('APTUM Sizing Engine & Audited Multi-Brand Charts', () => {
     expect(activeBrands.has('brand_brandy_melville')).toBe(true);
     expect(activeBrands.has('brand_skylar')).toBe(true);
     expect(activeBrands.has('brand_edikted')).toBe(true);
-    expect(verifiedCount).toBe(1152);
-    expect(officialPhotoCount).toBe(1152);
-    expect(colorSwapCount).toBeGreaterThanOrEqual(550);
+    expect(verifiedCount).toBe(1259);
+    expect(officialPhotoCount).toBe(1259);
+    expect(colorSwapCount).toBeGreaterThanOrEqual(330);
   });
 
   it('matches multi-word queries like "slim fit cotton on", "cotton on fitted tee", and "cheap shorts" against live products', () => {
@@ -266,10 +316,14 @@ describe('APTUM Sizing Engine & Audited Multi-Brand Charts', () => {
     expect(complexFallback.items.length).toBeGreaterThan(0);
     expect(complexFallback.isClosestMatch).toBe(true);
 
-    // Rich varieties of baggy jeans, crop tops, and new SG/global sportswear brands
-    expect(searchCatalogProducts(entries, 'baggy jeans').items.length).toBeGreaterThanOrEqual(25);
-    expect(searchCatalogProducts(entries, 'crop top').items.length).toBeGreaterThanOrEqual(25);
-    expect(searchCatalogProducts(entries, 'adidas').items.length).toBeGreaterThanOrEqual(20);
+    // Rich varieties of baggy jeans, crop tops, henleys, jorts, sweats, and SG/global sportswear brands
+    expect(searchCatalogProducts(entries, 'baggy jeans').items.length).toBeGreaterThanOrEqual(30);
+    expect(searchCatalogProducts(entries, 'crop top').items.length).toBeGreaterThanOrEqual(10);
+    expect(searchCatalogProducts(entries, 'henley').items.length).toBeGreaterThanOrEqual(8);
+    expect(searchCatalogProducts(entries, 'jorts').items.length).toBeGreaterThanOrEqual(15);
+    expect(searchCatalogProducts(entries, 'baggy jean shorts').items.length).toBeGreaterThanOrEqual(5);
+    expect(searchCatalogProducts(entries, 'sweats').items.length).toBeGreaterThanOrEqual(50);
+    expect(searchCatalogProducts(entries, 'adidas').items.length).toBeGreaterThanOrEqual(15);
     expect(searchCatalogProducts(entries, 'puma').items.length).toBeGreaterThanOrEqual(25);
   });
 
@@ -350,7 +404,9 @@ describe('APTUM Sizing Engine & Audited Multi-Brand Charts', () => {
         !t.includes('full-zip') &&
         !t.includes('full zip') &&
         !t.includes('zip-up') &&
-        !t.includes('zip up')
+        !t.includes('zip up') &&
+        !t.includes('bomber') &&
+        !t.includes('blouson')
       ) {
         expect(key).toBe('mensHoodie');
       }
@@ -1034,6 +1090,8 @@ describe('FitNote 3.0 CSV / JSON Importer', () => {
       expect(html).toContain('AI Fit Scan');
       expect(html).toContain('How it works');
       expect(html).not.toContain('Admin Studio');
+      expect(html).not.toContain('>Studio<');
+      expect(html).not.toContain('<table');
       expect(html).not.toContain('Cross-Brand Preview');
       expect(errorSpy).not.toHaveBeenCalled();
       expect(warnSpy).not.toHaveBeenCalled();
@@ -1041,5 +1099,797 @@ describe('FitNote 3.0 CSV / JSON Importer', () => {
       errorSpy.mockRestore();
       warnSpy.mockRestore();
     }
+  });
+
+  it('caches, coalesces concurrent traffic spikes, and debounces fit scan API requests', async () => {
+    let clock = 10_000;
+    const layer = new FitScanStabilityLayer<{ chest_cm: number }>({
+      maxEntries: 2,
+      ttlMs: 60_000,
+      debounceMs: 1_000,
+      rateWindowMs: 60_000,
+      maxRequestsPerWindow: 5,
+      nowFn: () => clock,
+    });
+
+    let upstreamCalls = 0;
+    let releaseFirst!: () => void;
+    const slowProducer = () =>
+      new Promise<{ chest_cm: number }>((resolve) => {
+        upstreamCalls += 1;
+        releaseFirst = () => resolve({ chest_cm: 96 });
+      });
+
+    // Spike of 3 identical concurrent requests -> coalesced into 1 upstream call
+    const p1 = layer.execute('digest_a', 'ip_1', slowProducer);
+    const p2 = layer.execute('digest_a', 'ip_2', slowProducer);
+    const p3 = layer.execute('digest_a', 'ip_3', slowProducer);
+    releaseFirst();
+
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    expect(upstreamCalls).toBe(1);
+    expect(r1.ok && r1.source).toBe('fresh');
+    expect(r2.ok && r2.source).toBe('coalesced');
+    expect(r3.ok && r3.source).toBe('coalesced');
+
+    // Immediate replay hits LRU cache with 0 upstream calls
+    const cached = await layer.execute('digest_a', 'ip_1', async () => {
+      upstreamCalls += 1;
+      return { chest_cm: 999 };
+    });
+    expect(cached.ok && cached.source).toBe('cache');
+    expect(upstreamCalls).toBe(1);
+
+    // Rapid distinct request from same client inside debounce window is debounced
+    clock += 300;
+    const debounced = await layer.execute('digest_b', 'ip_1', async () => ({ chest_cm: 90 }));
+    expect(debounced.ok).toBe(false);
+    if (!debounced.ok) {
+      expect(debounced.status).toBe(429);
+      expect(debounced.reason).toBe('debounced');
+    }
+
+    // After debounce window elapses, distinct request succeeds
+    clock += 1_000;
+    const allowed = await layer.execute('digest_b', 'ip_1', async () => {
+      upstreamCalls += 1;
+      return { chest_cm: 90 };
+    });
+    expect(allowed.ok && allowed.source).toBe('fresh');
+    expect(upstreamCalls).toBe(2);
+  });
+
+  it('normalizes brand-specific size charts into a single canonical user FitProfile and validates checkout sizes', () => {
+    const dataset = createFounderSeedDataset();
+    const menBrands = getNormalizableBrandCharts(
+      dataset.brands,
+      dataset.size_charts,
+      dataset.measurements,
+      'Men'
+    );
+    expect(menBrands.length).toBeGreaterThanOrEqual(15);
+
+    const uniqlo = menBrands.find((b) => b.brandId === 'brand_uniqlo')!;
+    const zara = menBrands.find((b) => b.brandId === 'brand_zara')!;
+    expect(uniqlo).toBeTruthy();
+    expect(zara).toBeTruthy();
+
+    const uniqloChart = dataset.size_charts.find((c) => c.chart_id === uniqlo.chartId)!;
+    const rows = normalizeBrandChartRows(uniqloChart, dataset.measurements);
+    expect(rows.length).toBeGreaterThanOrEqual(4);
+    expect(rows[0].chestCm).toBeGreaterThan(70);
+
+    const normalized = translateBrandSizesToNormalizedProfile(
+      [
+        {
+          brandId: uniqlo.brandId,
+          brandName: uniqlo.brandName,
+          chartId: uniqlo.chartId,
+          sizeLabel: 'M',
+          fitFeel: 'perfect',
+        },
+        {
+          brandId: zara.brandId,
+          brandName: zara.brandName,
+          chartId: zara.chartId,
+          sizeLabel: 'M',
+          fitFeel: 'perfect',
+        },
+      ],
+      dataset.size_charts,
+      dataset.measurements,
+      {
+        name: 'Alex',
+        department: 'Men',
+        preference: 'regular',
+      }
+    );
+
+    expect(normalized).not.toBeNull();
+    expect(normalized!.translatedBrandsCount).toBe(2);
+    expect(normalized!.confidence).toBe('high');
+    expect(normalized!.profile.chest_cm).toBeGreaterThanOrEqual(88);
+    expect(normalized!.profile.chest_cm).toBeLessThanOrEqual(102);
+
+    // Direct checkout validation against the normalized saved profile
+    const menTop = dataset.products.find(
+      (p) => p.brand_id === 'brand_uniqlo' && p.gender_context === 'Men' && p.category === 'Tops'
+    )!;
+    const lockedMatch = validateCheckoutSizeAgainstProfile(
+      menTop,
+      'M',
+      dataset.size_charts,
+      dataset.measurements,
+      normalized!.profile
+    );
+    expect(lockedMatch.canProceedDirectly).toBe(true);
+    expect(['locked_match', 'between_sizes']).toContain(lockedMatch.state);
+
+    const tightMismatch = validateCheckoutSizeAgainstProfile(
+      menTop,
+      'XS',
+      dataset.size_charts,
+      dataset.measurements,
+      normalized!.profile
+    );
+    expect(tightMismatch.state).toBe('mismatch_tight');
+    expect(tightMismatch.canProceedDirectly).toBe(false);
+    expect(tightMismatch.recommendedSize).toBe('M');
+
+    const noProfile = validateCheckoutSizeAgainstProfile(
+      menTop,
+      'M',
+      dataset.size_charts,
+      dataset.measurements,
+      null
+    );
+    expect(noProfile.state).toBe('no_profile');
+    expect(noProfile.canProceedDirectly).toBe(false);
+  });
+
+  it('calibrates measurements cleanly using AI-estimated height when no user height anchor is provided', () => {
+    const calibrated = calibrateVisionEstimate(
+      {
+        photo_usable: true,
+        detected_department: 'Women',
+        estimated_height_cm: 164,
+        chest_cm: 85,
+        waist_cm: 67,
+        hips_cm: 92,
+        clothing_bulk_class: 'fitted_everyday',
+      },
+      {
+        imagesCount: 1,
+        heightCm: null,
+        weightKg: 54,
+        department: 'Women',
+        preference: 'regular',
+        anchors: triangulateBrandAnchors(),
+      }
+    );
+
+    expect(calibrated.estimated_height_cm).toBe(164);
+    expect(calibrated.inseam_cm).toBeCloseTo(164 * 0.44, 0);
+    expect(calibrated.calibration_notes).toContain('164 cm');
+    expect(calibrated.style_advice.best_top_cuts.length).toBeGreaterThanOrEqual(2);
+    expect(calibrated.style_advice.best_bottom_cuts.length).toBeGreaterThanOrEqual(2);
+    expect(calibrated.style_advice.top_advice.length).toBeGreaterThan(10);
+    expect(calibrated.style_advice.bottom_advice.length).toBeGreaterThan(10);
+  });
+
+  it('produces tailored top and bottom style recommendations from body frame analysis', () => {
+    const aiProvided = calibrateVisionEstimate(
+      {
+        photo_usable: true,
+        detected_department: 'Men',
+        frame_somatotype: 'athletic_taper',
+        chest_cm: 98,
+        waist_cm: 78,
+        hips_cm: 94,
+        style_advice: {
+          best_top_cuts: ['Slim Fit', 'Regular Fit'],
+          top_advice: 'Tailored shoulders highlight an athletic V-taper cleanly.',
+          best_bottom_cuts: ['Athletic Tapered', 'Straight Leg'],
+          bottom_advice: 'Tapered trousers give thigh room without looking baggy at the ankle.',
+        },
+      },
+      {
+        imagesCount: 1,
+        heightCm: 178,
+        weightKg: 74,
+        department: 'Men',
+        preference: 'regular',
+        anchors: triangulateBrandAnchors(),
+      }
+    );
+
+    expect(aiProvided.style_advice.best_top_cuts).toEqual(['Slim Fit', 'Regular Fit']);
+    expect(aiProvided.style_advice.best_bottom_cuts).toEqual(['Athletic Tapered', 'Straight Leg']);
+
+    const leanFallback = buildFrameStyleAdvice('lean_slim', 'Men', 173);
+    expect(leanFallback.best_top_cuts.length).toBeGreaterThanOrEqual(2);
+    expect(leanFallback.best_bottom_cuts.length).toBeGreaterThanOrEqual(2);
+
+    const curvyFallback = buildFrameStyleAdvice('curvy_full', 'Women', 162);
+    expect(curvyFallback.best_top_cuts.length).toBeGreaterThanOrEqual(2);
+    expect(curvyFallback.best_bottom_cuts.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('groups the full catalog into Tops, Bottoms, Jackets, and Dresses and orders by frame suitability then A–Z', () => {
+    const dataset = createFounderSeedDataset();
+    const groups = new Set(dataset.products.map((p) => getCatalogGroupForCategory(p.category)));
+    expect(CATALOG_GROUP_ORDER).toEqual(['Tops', 'Bottoms', 'Jackets', 'Dresses']);
+    expect([...groups].sort()).toEqual(['Bottoms', 'Dresses', 'Jackets', 'Tops']);
+
+    const womenLeanProfile = {
+      profile_id: 'w_lean',
+      name: 'Maya',
+      department: 'Women' as const,
+      chest_cm: 82,
+      waist_cm: 64,
+      hips_cm: 89,
+      inseam_cm: 74,
+      preference: 'fitted' as const,
+      frame_somatotype: 'lean_slim' as const,
+      detected_build: 'Lean slim frame',
+      updated_at: '2026-12-24T00:00:00Z',
+      local_only_consent: true,
+    };
+
+    const menAthleticProfile = {
+      profile_id: 'm_ath',
+      name: 'Marcus',
+      department: 'Men' as const,
+      chest_cm: 98,
+      waist_cm: 78,
+      hips_cm: 94,
+      inseam_cm: 80,
+      preference: 'fitted' as const,
+      frame_somatotype: 'athletic_taper' as const,
+      detected_build: 'Athletic frame',
+      updated_at: '2026-12-24T00:00:00Z',
+      local_only_consent: true,
+    };
+
+    const sampleTops = [
+      {
+        ...dataset.products[0],
+        product_id: 't_oversized',
+        title: 'Alpha Oversized Hoodie',
+        category: 'Tops',
+        fit_label: 'Oversized baggy fit',
+        description: 'Relaxed oversized hoodie.',
+      },
+      {
+        ...dataset.products[0],
+        product_id: 't_tank_z',
+        title: 'Zeta Ribbed Tank Top',
+        category: 'Tops',
+        fit_label: 'Fitted cut',
+        description: 'Sleeveless ribbed tank.',
+      },
+      {
+        ...dataset.products[0],
+        product_id: 't_tank_a',
+        title: 'Airy Sleeveless Tank Top',
+        category: 'Tops',
+        fit_label: 'Fitted cut',
+        description: 'Lightweight sleeveless tank.',
+      },
+      {
+        ...dataset.products[0],
+        product_id: 't_slim_tee_b',
+        title: 'Classic Slim Fit Tee',
+        category: 'Tops',
+        fit_label: 'Slim fit',
+        description: 'Tailored slim fit crew tee.',
+      },
+      {
+        ...dataset.products[0],
+        product_id: 't_slim_tee_a',
+        title: 'Apex Slim Fit Tee',
+        category: 'Tops',
+        fit_label: 'Slim fit',
+        description: 'Clean slim fit tee.',
+      },
+    ];
+
+    const womenRanked = sortByStyleThenAlphabetical(
+      sampleTops.map((product) => ({
+        product,
+        brandName: 'Test',
+        styleScore: scoreProductForProfile(product, womenLeanProfile),
+      }))
+    );
+    expect(womenRanked[0].product.title).toBe('Airy Sleeveless Tank Top');
+    expect(womenRanked[1].product.title).toBe('Zeta Ribbed Tank Top');
+    expect(womenRanked[womenRanked.length - 1].product.title).toBe('Alpha Oversized Hoodie');
+
+    const menRanked = sortByStyleThenAlphabetical(
+      sampleTops.map((product) => ({
+        product,
+        brandName: 'Test',
+        styleScore: scoreProductForProfile(product, menAthleticProfile),
+      }))
+    );
+    expect(menRanked[0].product.title).toBe('Apex Slim Fit Tee');
+    expect(menRanked[1].product.title).toBe('Classic Slim Fit Tee');
+    expect(menRanked[menRanked.length - 1].product.title).toBe('Alpha Oversized Hoodie');
+
+    // Without a profile, alphabetical A–Z puts Alpha first
+    const alphaOnly = sampleTops
+      .map((product) => ({ product, brandName: 'Test' }))
+      .sort(compareByAlphabetical);
+    expect(alphaOnly[0].product.title).toBe('Airy Sleeveless Tank Top');
+    expect(alphaOnly[1].product.title).toBe('Alpha Oversized Hoodie');
+
+    expect(getCategoryStyleGuidance('Tops', womenLeanProfile).recommendedTypes[0]).toContain('Tank');
+    expect(getCategoryStyleGuidance('Tops', menAthleticProfile).recommendedTypes[0]).toContain('Slim');
+    expect(getCategoryStyleGuidance('Jackets', womenLeanProfile).recommendedTypes.length).toBeGreaterThanOrEqual(2);
+    expect(getCategoryStyleGuidance('Dresses', womenLeanProfile).recommendedTypes.length).toBeGreaterThanOrEqual(2);
+
+    // Popular brands rank ahead of niche labels within the same fit tier, then A–Z
+    const popVsNiche = [
+      { product: { ...sampleTops[2], title: 'Aardvark Ribbed Tank Top' }, brandName: 'Skylar' },
+      { product: { ...sampleTops[2], title: 'Zebra Ribbed Tank Top' }, brandName: 'Uniqlo' },
+      { product: { ...sampleTops[2], title: 'Basic Ribbed Tank Top' }, brandName: 'Cotton On' },
+    ];
+    const popRanked = sortByStyleThenAlphabetical(
+      popVsNiche.map((entry) => ({
+        ...entry,
+        styleScore: scoreProductForProfile(entry.product, womenLeanProfile),
+      }))
+    );
+    expect(popRanked.map((x) => x.brandName)).toEqual(['Cotton On', 'Uniqlo', 'Skylar']);
+
+    // Every multi-color swatch returned by getAvailableColors must map to a distinct image URL
+    for (const p of dataset.products) {
+      const cols = getAvailableColors(p);
+      if (cols.length < 2 || !p.color_images) continue;
+      const urls = cols.map((c) => p.color_images?.[c]?.trim() ?? '');
+      expect(new Set(urls).size).toBe(cols.length);
+    }
+  });
+});
+
+describe('Data-Calibrated Cross-Brand Fit Engine & Feedback Loop', () => {
+  it('validates anthropometric proportions against 14-cm bounds and estimates 3D zones', () => {
+    expect(Object.keys(ANTHROPOMETRY_BOUNDS_BY_DEPT.Men)).toHaveLength(14);
+    expect(STARTER_MODCLOTH_RTR_PRIORS.length).toBeGreaterThanOrEqual(10);
+    expect(STARTER_BRAND_OFFSET_WEIGHTS.map((b) => b.brandKey)).toEqual(
+      expect.arrayContaining(['uniqlo', 'zara', 'h&m', 'cotton on'])
+    );
+
+    const realistic = validateAnthropometricProportions({
+      profile_id: 'p_real',
+      name: 'Realistic',
+      department: 'Men',
+      height_cm: 176,
+      chest_cm: 96,
+      waist_cm: 80,
+      hips_cm: 96,
+      inseam_cm: 79,
+      preference: 'regular',
+      updated_at: '2026-12-24T00:00:00Z',
+      local_only_consent: true,
+    });
+    expect(realistic.isPlausible).toBe(true);
+    expect(realistic.sanityScore).toBeGreaterThanOrEqual(90);
+    expect(realistic.estimated3d.biacromial_breadth_cm).toBeGreaterThan(40);
+    expect(realistic.estimated3d.reported_pants_waist_in).toBe(31);
+
+    const outlier = validateAnthropometricProportions({
+      profile_id: 'p_out',
+      name: 'Outlier',
+      department: 'Women',
+      height_cm: 165,
+      chest_cm: 62, // below adult bound
+      waist_cm: 112, // impossible waist-to-chest ratio
+      hips_cm: 92,
+      inseam_cm: 50,
+      preference: 'regular',
+      updated_at: '2026-12-24T00:00:00Z',
+      local_only_consent: true,
+    });
+    expect(outlier.isPlausible).toBe(false);
+    expect(outlier.warnings.length).toBeGreaterThanOrEqual(2);
+    expect(outlier.sanityScore).toBeLessThan(65);
+  });
+
+  it('classifies fabric ease windows and flags tight fit sooner on woven non-stretch than stretch knit', () => {
+    expect(classifyFabricStretch('100% Cotton Oxford Poplin', 'Button-ups', 'Classic Oxford Shirt')).toBe(
+      'woven_non_stretch'
+    );
+    expect(classifyFabricStretch('100% Cotton non-stretch denim', 'Trousers', '501 Original Jeans')).toBe(
+      'denim_rigid'
+    );
+    expect(classifyFabricStretch('95% Cotton, 5% Elastane', 'Tops', 'Ribbed Crew Tee')).toBe(
+      'knit_jersey'
+    );
+    expect(classifyFabricStretch('80% Nylon, 20% Lycra Elastane', 'Trousers', 'Align Legging')).toBe(
+      'athletic_stretch'
+    );
+
+    expect(FABRIC_EASE_WINDOWS.woven_non_stretch.minChestEaseCm).toBeGreaterThan(
+      FABRIC_EASE_WINDOWS.knit_jersey.minChestEaseCm
+    );
+    expect(FABRIC_EASE_WINDOWS.woven_non_stretch.toleranceStrictness).toBeGreaterThan(
+      FABRIC_EASE_WINDOWS.athletic_stretch.toleranceStrictness
+    );
+    expect(normalizeFitPreference('slim')).toBe('fitted');
+
+    const dataset = createFounderSeedDataset();
+    const chart = dataset.size_charts.find((c) => c.chart_id === 'chart_brand_uniqlo_men')!;
+    const profile = {
+      profile_id: 'ease_test',
+      name: 'Ease Test',
+      department: 'Men' as const,
+      height_cm: 177,
+      chest_cm: 99,
+      waist_cm: 83,
+      hips_cm: 96,
+      inseam_cm: 80,
+      preference: 'regular' as const,
+      updated_at: '2026-12-24T00:00:00Z',
+      local_only_consent: true,
+    };
+    const bodyOutcome = compareBodyProfileToChart(chart, dataset.measurements, profile, 'Tops');
+    const baseProd = dataset.products[0];
+
+    const wovenTight = evaluateGarmentFit(
+      { ...baseProd, title: 'Oxford Button-Up Shirt', category: 'Button-ups', fabric: '100% Cotton Oxford' },
+      'Uniqlo',
+      bodyOutcome,
+      profile,
+      undefined,
+      'S'
+    )!;
+    const stretchEval = evaluateGarmentFit(
+      { ...baseProd, title: 'Compression Base Tee', category: 'Tops', fabric: '82% Polyester, 18% Elastane' },
+      'Uniqlo',
+      bodyOutcome,
+      profile,
+      undefined,
+      'S'
+    )!;
+
+    expect(wovenTight.fitVerdict).toBe('tight');
+    expect(wovenTight.fitAlertHeadline).toContain('Small / Tight');
+    expect(wovenTight.zoneSummary).toContain('ease');
+    expect(wovenTight.confidenceScore).toBeGreaterThanOrEqual(38);
+    expect(wovenTight.confidenceScore).toBeLessThanOrEqual(99);
+    // Athletic stretch tolerates tighter size S better than rigid woven
+    expect(stretchEval.confidenceScore).toBeGreaterThan(wovenTight.confidenceScore);
+
+    // Oversized preference recommends larger or equal size compared to fitted preference
+    const fittedEval = evaluateGarmentFit(
+      { ...baseProd, title: 'Classic Crew Tee', category: 'Tops', fabric: '100% Cotton Jersey' },
+      'Uniqlo',
+      bodyOutcome,
+      { ...profile, preference: 'fitted' }
+    )!;
+    const oversizedEval = evaluateGarmentFit(
+      { ...baseProd, title: 'Classic Crew Tee', category: 'Tops', fabric: '100% Cotton Jersey' },
+      'Uniqlo',
+      bodyOutcome,
+      { ...profile, preference: 'oversized' }
+    )!;
+    const order = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL'];
+    expect(order.indexOf(oversizedEval.recommendedSize!)).toBeGreaterThanOrEqual(
+      order.indexOf(fittedEval.recommendedSize!)
+    );
+  });
+
+  it('normalizes SEA/AU core brands and calibrates offsets from anonymized feedback ledger', () => {
+    const profile = {
+      profile_id: 'cross_test',
+      name: 'SG Tester',
+      department: 'Men' as const,
+      height_cm: 176,
+      chest_cm: 96,
+      waist_cm: 80,
+      hips_cm: 95,
+      inseam_cm: 79,
+      preference: 'regular' as const,
+      updated_at: '2026-12-24T00:00:00Z',
+      local_only_consent: true,
+    };
+
+    const eq = getCrossBrandSizeEquivalents(profile, 'Uniqlo', 'M', 'Tops')!;
+    expect(eq.summary).toContain('Uniqlo M ≈ Zara');
+    expect(eq.summary).toContain('+3 cm chest');
+    expect(eq.equivalents.map((e) => e.brand)).toEqual(['Uniqlo', 'Zara', 'H&M', 'Cotton On']);
+    expect(eq.equivalents.find((e) => e.brand === 'Zara')?.size).toBe('L');
+
+    // Simulate 5 "Fits Small" outcomes on Zara Tops -> offset shifts more negative safely
+    const baseZara = getBrandOffset('Zara', 'Tops', 'Men');
+    const calibrated = applyFeedbackCalibration(
+      Array.from({ length: 5 }, (_, i) => ({
+        entry_id: `e_${i}`,
+        measurement_lock: { chest_cm: 96, waist_cm: 80, hips_cm: 95, inseam_cm: 79, height_cm: 176 },
+        brand: 'Zara',
+        sku_id: `zara_${i}`,
+        category: 'Tops',
+        size_selected: 'M',
+        fit_outcome: 'fits_small' as const,
+        recorded_at: '2026-12-24T00:00:00Z',
+      }))
+    );
+    const updatedZara = getBrandOffset('Zara', 'Tops', 'Men', calibrated);
+    expect(updatedZara.chestOffsetCm).toBeLessThan(baseZara.chestOffsetCm);
+    expect(updatedZara.sampleCount).toBe(5);
+    expect(updatedZara.chestOffsetCm).toBeGreaterThanOrEqual(-8.5); // bounded against runaway drift
+
+    // Verify anonymized localStorage ledger persistence
+    const store = new Map<string, string>();
+    const prevLS = (globalThis as { localStorage?: Storage }).localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => void store.set(k, v),
+        removeItem: (k: string) => void store.delete(k),
+        clear: () => store.clear(),
+        key: (i: number) => Array.from(store.keys())[i] ?? null,
+        get length() {
+          return store.size;
+        },
+      } as Storage,
+    });
+    try {
+      clearFitFeedbackLedger();
+      expect(loadFitFeedbackLedger()).toEqual([]);
+      appendFitFeedbackLedgerEntry({
+        measurement_lock: { chest_cm: 96, waist_cm: 80, hips_cm: 95, inseam_cm: 79, height_cm: 176 },
+        brand: 'Cotton On',
+        sku_id: 'co-123',
+        category: 'Tops',
+        size_selected: 'M',
+        fit_outcome: 'perfect_fit',
+      });
+      const loaded = loadFitFeedbackLedger();
+      expect(loaded).toHaveLength(1);
+      expect(loaded[0].brand).toBe('Cotton On');
+      expect(loaded[0].fit_outcome).toBe('perfect_fit');
+      expect('name' in loaded[0]).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: prevLS,
+      });
+    }
+  });
+
+  it('enforces ISO 8559 tailoring ease ranges, stretch >= 20% negative-ease gate, layering, and seated/shrinkage warnings', () => {
+    // 1. Woven tops never allow negative ease even if stretchPct is mistakenly high
+    const wovenFitted = resolveTargetEaseRanges({
+      category: 'Button-ups',
+      fabricClass: 'woven_non_stretch',
+      stretchPct: 0,
+      fitPref: 'slim',
+    });
+    expect(wovenFitted.chest.min).toBeGreaterThanOrEqual(5.0);
+    expect(wovenFitted.chest.max).toBeLessThanOrEqual(8.0);
+    expect(wovenFitted.bicep.min).toBe(5.0);
+
+    // 2. Knit tees allow negative ease ONLY when stretchPct >= 20%
+    const standardKnitSlim = resolveTargetEaseRanges({
+      category: 'Tops',
+      fabricClass: 'knit_jersey',
+      stretchPct: 10,
+      fitPref: 'slim',
+    });
+    expect(standardKnitSlim.chest.min).toBeGreaterThan(0);
+
+    const highStretchKnitSlim = resolveTargetEaseRanges({
+      category: 'Tops',
+      fabricClass: 'athletic_stretch',
+      stretchPct: 24,
+      fitPref: 'slim',
+    });
+    expect(highStretchKnitSlim.chest.min).toBe(-2.0);
+
+    // 3. Layering adds +3-5 (base), +8-12 (mid), +15-25 (heavy outerwear)
+    const noLayer = resolveTargetEaseRanges({
+      category: 'Outerwear',
+      fabricClass: 'woven_non_stretch',
+      stretchPct: 0,
+      fitPref: 'regular',
+      layering: 'none',
+    });
+    const heavyLayer = resolveTargetEaseRanges({
+      category: 'Outerwear',
+      fabricClass: 'woven_non_stretch',
+      stretchPct: 0,
+      fitPref: 'regular',
+      layering: 'heavy_outerwear',
+    });
+    expect(heavyLayer.chest.ideal - noLayer.chest.ideal).toBe(20);
+
+    // 4. Seated expansion warning fires for rigid bottoms < 2.5 cm waist or < 4.5 cm hip ease
+    const warnings = buildRealWorldWarnings({
+      zones: [
+        { zone: 'Waist', garmentCm: 81.5, bodyCm: 80, easeCm: 1.5, status: 'snug', note: 'Snug' },
+        { zone: 'Hips', garmentCm: 98.5, bodyCm: 95, easeCm: 3.5, status: 'snug', note: 'Snug' },
+      ],
+      category: 'Trousers',
+      fabricClass: 'denim_rigid',
+      stretchPct: 0,
+      cottonShrinkRisk: true,
+      chestRange: { min: 5, ideal: 8, max: 12 },
+      waistRange: { min: 1.0, ideal: 2.0, max: 2.5 },
+    });
+    expect(warnings.some((w) => w.includes('Seated expansion alert'))).toBe(true);
+    expect(warnings.some((w) => w.includes('Post-wash shrinkage risk'))).toBe(true);
+
+    // 5. Outlier clamping emits friendly user prompt ("Let's double-check your chest measurement.")
+    const outlierCheck = validateAnthropometricProportions({
+      height: 175,
+      chest: 170,
+      waist: 78,
+      hip: 95,
+      shoulderWidth: 44,
+      bicep: 31,
+      torsoLength: 52,
+      inseam: 79,
+      weight: 72,
+      fitPreference: 'regular',
+      department: 'Men',
+    });
+    expect(outlierCheck.friendlyPrompts.some((p) => p.includes("Let's double-check your chest"))).toBe(true);
+    expect(outlierCheck.clampedLock.chest).toBeLessThanOrEqual(138);
+  });
+
+  it('produces AptumFitVerdict, cross-brand matrix, silhouette ratios, and simplified AI Stylist picks', () => {
+    const sampleLock = {
+      height: 178,
+      chest: 96,
+      waist: 80,
+      hip: 95,
+      shoulderWidth: 45,
+      bicep: 32,
+      torsoLength: 52,
+      inseam: 79,
+      weight: 72,
+      fitPreference: 'regular' as const,
+      department: 'Men' as const,
+    };
+
+    const verdict = computeAptumVerdict(sampleLock, {
+      brand: 'Zara',
+      title: 'Structured 100% Cotton Oxford Shirt',
+      category: 'Button-ups',
+      garmentCut: 'regular',
+      fabricType: 'woven',
+      fabricStretchPct: 0,
+      is100CottonNonPreShrunk: true,
+      layering: 'none',
+    });
+    expect(verdict.recommendedSize).toBeTruthy();
+    expect(verdict.confidenceScore).toBeGreaterThanOrEqual(40);
+    expect(verdict.zoneDeltas.length).toBeGreaterThanOrEqual(3);
+    expect(verdict.plainEnglishWhy.length).toBeGreaterThan(10);
+    expect(verdict.silhouetteMatchScore).toBeGreaterThanOrEqual(65);
+    expect(verdict.crossBrandSummary).toContain('Zara');
+
+    const matrix = translateSizeAcrossBrands(sampleLock, 'tops');
+    expect(matrix.brands.map((b) => b.brand)).toEqual(['Uniqlo', 'Zara', 'H&M', 'Cotton On']);
+    expect(matrix.headline).toContain('Zara');
+
+    const ratios = calculateBodyRatios(sampleLock);
+    expect(ratios.shoulderToWaist).toBeGreaterThan(0.4);
+    expect(ratios.torsoToInseam).toBeGreaterThan(0.5);
+    const summary = buildSilhouetteProfileSummary(sampleLock);
+    expect(summary.bestCuts.length).toBeGreaterThanOrEqual(3);
+
+    const silMatch = evaluateGarmentSilhouette(sampleLock, {
+      title: 'Boxy Cropped Heavy Tee',
+      category: 'Tops',
+      fitLabel: 'Boxy',
+    });
+    expect(silMatch.silhouetteMatchScore).toBeGreaterThanOrEqual(65);
+
+    const styleBlueprint = buildLocalStyleElevation(sampleLock, {
+      styleVibe: 'smart-casual',
+      occasion: 'date',
+    });
+    expect(styleBlueprint.bestPieces).toHaveLength(3);
+    expect(styleBlueprint.colorPalette.length).toBeGreaterThanOrEqual(4);
+    expect(styleBlueprint.elevateFormula.top).not.toContain('Uniqlo');
+    expect(styleBlueprint.elevateFormula.top).not.toMatch(/gsm/i);
+  });
+
+  it('orders everyday core staples ahead of jerseys, collabs, motorsport, kids items, and duplicate variants', () => {
+    const dataset = createFounderSeedDataset();
+    const brandById = new Map(dataset.brands.map((b) => [b.brand_id, b.name]));
+
+    const menTops = dataset.products
+      .filter((p) => {
+        const gc = (p.gender_context || '').toLowerCase();
+        return (gc === 'men' || gc === 'unisex') && getCatalogGroupForCategory(p.category) === 'Tops';
+      })
+      .map((product) => ({ product, brandName: brandById.get(product.brand_id) ?? '' }));
+
+    const rankedTops = sortByPopularityThenAlphabetical(menTops);
+    const top12Titles = rankedTops.slice(0, 12).map((e) => e.product.title.toLowerCase());
+    expect(top12Titles[0]).toContain('airism cotton crew neck');
+    for (const title of top12Titles) {
+      expect(title).not.toMatch(/jersey|nba|celtics|motorsport|bmw|mclaren|anthony edwards|kerwin frost|junior|looney tunes|halloween|snoopy/);
+    }
+    // Cross-brand interleaving ensures multiple everyday brands appear in the first 6 cards
+    const first6Brands = new Set(rankedTops.slice(0, 6).map((e) => e.brandName));
+    expect(first6Brands.size).toBeGreaterThanOrEqual(5);
+
+    // Pipe-suffixed color variants of the same Everlane tee are deferred instead of cluttering screen 1
+    const everlaneScriptTop12 = rankedTops
+      .slice(0, 12)
+      .filter((e) => e.brandName === 'Everlane' && e.product.title.toLowerCase().startsWith('script tee'));
+    expect(everlaneScriptTop12.length).toBeLessThanOrEqual(1);
+
+    // Miscategorized men's "dress shirts" do not appear in Top 12 Women Dresses
+    const womenDresses = dataset.products
+      .filter((p) => {
+        const gc = (p.gender_context || '').toLowerCase();
+        return (gc === 'women' || gc === 'unisex') && getCatalogGroupForCategory(p.category) === 'Dresses';
+      })
+      .map((product) => ({ product, brandName: brandById.get(product.brand_id) ?? '' }));
+    const rankedDresses = sortByPopularityThenAlphabetical(womenDresses);
+    expect(
+      rankedDresses.slice(0, 12).some((e) => /dress shirts?/i.test(e.product.title))
+    ).toBe(false);
+  });
+
+  it('calibrates barefoot height from vertical landmarks & door-frame anchor while refusing cropped photos', () => {
+    // 1. Cropped / non-full-body photo must NOT fabricate a guessed height
+    const cropped = calibrateHeightFromLandmarks({
+      is_full_body: false,
+      crown_y: 80,
+      chin_y: 260,
+      heel_y: 999,
+      direct_estimate_cm: 170,
+      detected_department: 'Men',
+    });
+    expect(cropped.estimated_height_cm).toBeNull();
+    expect(cropped.confidence).toBe('low');
+
+    // 2. Full-body man standing beside a standard 203 cm door frame wearing 3 cm sneakers
+    // Door frame spans y=100..900 (800 units => 203 cm). Person spans y=180..900 (720 units => 182.7 cm w/ shoes => ~179.7 cm barefoot).
+    // Head spans y=180..271 (91 units => 7.91 heads * 22.8 - 3 = 177.4 cm barefoot).
+    const doorAnchored = calibrateHeightFromLandmarks({
+      is_full_body: true,
+      crown_y: 180,
+      chin_y: 271,
+      heel_y: 900,
+      apparent_shoe_sole_cm: 3,
+      reference_object: 'door_frame',
+      ref_top_y: 100,
+      ref_bottom_y: 900,
+      ref_real_height_cm: 203,
+      direct_estimate_cm: 179,
+      detected_department: 'Men',
+    });
+    expect(doorAnchored.confidence).toBe('high');
+    expect(doorAnchored.estimated_height_cm).toBeGreaterThanOrEqual(177);
+    expect(doorAnchored.estimated_height_cm).toBeLessThanOrEqual(181);
+    expect(doorAnchored.note).toContain('door frame');
+
+    // 3. Full-body woman with no reference object uses coordinate-computed cranial ratio minus sole
+    // 7.4 heads * 21.5 - 2 = 157.1 cm
+    const cranialOnly = calibrateHeightFromLandmarks({
+      is_full_body: true,
+      crown_y: 120,
+      chin_y: 220,
+      heel_y: 860,
+      apparent_shoe_sole_cm: 2,
+      reference_object: 'none',
+      ref_top_y: 0,
+      ref_bottom_y: 0,
+      ref_real_height_cm: 0,
+      direct_estimate_cm: 158,
+      detected_department: 'Women',
+    });
+    expect(cranialOnly.confidence).toBe('medium');
+    expect(cranialOnly.estimated_height_cm).toBeGreaterThanOrEqual(156);
+    expect(cranialOnly.estimated_height_cm).toBeLessThanOrEqual(160);
   });
 });

@@ -154,6 +154,39 @@ export interface FitFeedbackEntry {
   recorded_at: string;
 }
 
+export type CatalogFitOutcome = 'fits_small' | 'perfect_fit' | 'fits_large' | 'returned';
+
+export interface FitOutcomeLedgerEntry {
+  entry_id: string;
+  measurement_lock: {
+    chest_cm: number | null;
+    waist_cm: number | null;
+    hips_cm: number | null;
+    inseam_cm: number | null;
+    height_cm: number | null;
+  };
+  brand: string;
+  sku_id: string;
+  category: string;
+  size_selected: string;
+  fit_outcome: CatalogFitOutcome;
+  recorded_at: string;
+}
+
+export type ProfileFrameSomatotype =
+  | 'lean_slim'
+  | 'athletic_taper'
+  | 'balanced_average'
+  | 'curvy_full'
+  | 'broad_muscular';
+
+export interface ProfileStyleAdvice {
+  best_top_cuts: string[];
+  top_advice: string;
+  best_bottom_cuts: string[];
+  bottom_advice: string;
+}
+
 export interface FitProfile {
   profile_id: string;
   name: string;
@@ -162,7 +195,15 @@ export interface FitProfile {
   waist_cm: number | null;
   hips_cm: number | null;
   inseam_cm: number | null;
+  height_cm?: number | null;
+  shoulder_width_cm?: number | null;
+  bicep_cm?: number | null;
+  torso_length_cm?: number | null;
+  weight_kg?: number | null;
   preference: FitPreference;
+  detected_build?: string;
+  frame_somatotype?: ProfileFrameSomatotype;
+  style_advice?: ProfileStyleAdvice;
   fit_feedback?: FitFeedbackEntry[];
   updated_at: string;
   local_only_consent: boolean;

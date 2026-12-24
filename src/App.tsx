@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Camera } from 'lucide-react';
+import { Camera, ShieldCheck } from 'lucide-react';
 import { AiFitScanModal } from './components/AiFitScanModal';
 import { AptumLogo } from './components/AptumLogo';
 import { CatalogSection } from './components/CatalogSection';
@@ -7,24 +7,31 @@ import { FitProfileModal } from './components/FitProfileModal';
 import { PolicyModal, type PolicyDocType } from './components/PolicyModal';
 import { ContactModal } from './components/ContactModal';
 import { ProductDetailDrawer } from './components/ProductDetailDrawer';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { ShortlistSection } from './components/ShortlistSection';
+import { StyleElevationCard } from './components/StyleElevationCard';
 import { TopBar } from './components/TopBar';
-import { VerifiedPilotSection } from './components/VerifiedPilotSection';
 import {
+  appendFitFeedbackLedgerEntry,
   clearAllPersonalLocalData,
   downloadJsonFile,
   loadActiveProfileId,
   loadDataset,
+  loadFitFeedbackLedger,
   loadFitProfiles,
   loadSavedIds,
   saveActiveProfileId,
   saveFitProfiles,
   saveSavedIds,
 } from './lib/storage';
+import { applyFeedbackCalibration } from './lib/brandCalibration';
+import { runViewTransition, triggerHaptic } from './lib/microInteractions';
 import type {
+  CatalogFitOutcome,
   FitFeedbackEntry,
   FitFeedbackOutcome,
   FitNoteDataset,
+  FitOutcomeLedgerEntry,
   FitProfile,
   Product,
 } from './types/fitnote';
@@ -43,12 +50,35 @@ export function App() {
   const [sessionProfile, setSessionProfile] = useState<FitProfile | null>(null);
 
   const [savedIds, setSavedIds] = useState<string[]>(() => loadSavedIds());
+  const [feedbackLedger, setFeedbackLedger] = useState<FitOutcomeLedgerEntry[]>(() =>
+    loadFitFeedbackLedger()
+  );
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [aiScanModalOpen, setAiScanModalOpen] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [policyDoc, setPolicyDoc] = useState<PolicyDocType>(null);
   const [contactModalOpen, setContactModalOpen] = useState(false);
+  const [externalCatalogSearch, setExternalCatalogSearch] = useState<{
+    query: string;
+    nonce: number;
+  } | null>(null);
   const [toast, setToast] = useState<string>('');
+
+  const dynamicBrandOffsets = useMemo(
+    () => applyFeedbackCalibration(feedbackLedger),
+    [feedbackLedger]
+  );
+
+  const feedbackBySku = useMemo<Record<string, CatalogFitOutcome>>(() => {
+    const map: Record<string, CatalogFitOutcome> = {};
+    // Ledger is newest-first, so keep the first seen entry per SKU
+    for (const entry of feedbackLedger) {
+      if (!(entry.sku_id in map)) {
+        map[entry.sku_id] = entry.fit_outcome;
+      }
+    }
+    return map;
+  }, [feedbackLedger]);
 
   const activeProfile = useMemo<FitProfile | null>(() => {
     if (sessionProfile) return sessionProfile;
@@ -69,6 +99,22 @@ export function App() {
     } else {
       document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
     }
+  };
+
+  const handleShopCatalogQuery = (query: string) => {
+    setExternalCatalogSearch({ query, nonce: Date.now() });
+    window.setTimeout(() => {
+      document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth' });
+    }, 60);
+  };
+
+  const handleOpenProductDetail = (product: Product) => {
+    triggerHaptic('tap');
+    runViewTransition(() => setSelectedProduct(product));
+  };
+
+  const handleCloseProductDetail = () => {
+    runViewTransition(() => setSelectedProduct(null));
   };
 
   const handleToggleSave = (productId: string) => {
@@ -146,7 +192,41 @@ export function App() {
     setActiveProfileId(null);
     setSessionProfile(null);
     setSavedIds([]);
-    showToast('Deleted all local fit profiles and saved items.');
+    setFeedbackLedger([]);
+    showToast('Deleted all local fit profiles, calibration logs, and saved items.');
+  };
+
+  const handleSubmitCatalogFeedback = (payload: {
+    product: Product;
+    brandName: string;
+    sizeSelected: string;
+    outcome: CatalogFitOutcome;
+  }) => {
+    const nextLedger = appendFitFeedbackLedgerEntry({
+      measurement_lock: {
+        chest_cm: activeProfile?.chest_cm ?? null,
+        waist_cm: activeProfile?.waist_cm ?? null,
+        hips_cm: activeProfile?.hips_cm ?? null,
+        inseam_cm: activeProfile?.inseam_cm ?? null,
+        height_cm: activeProfile?.height_cm ?? null,
+      },
+      brand: payload.brandName,
+      sku_id: payload.product.product_id,
+      category: payload.product.category,
+      size_selected: payload.sizeSelected,
+      fit_outcome: payload.outcome,
+    });
+    setFeedbackLedger(nextLedger);
+
+    const outcomeLabel =
+      payload.outcome === 'fits_small'
+        ? 'Fits Small'
+        : payload.outcome === 'fits_large'
+          ? 'Fits Large'
+          : payload.outcome === 'returned'
+            ? 'Returned'
+            : 'Perfect Fit';
+    showToast(`Saved "${outcomeLabel}" — calibrating ${payload.brandName} offsets.`);
   };
 
   const handleRecordFitFeedback = (
@@ -232,6 +312,7 @@ export function App() {
       active_profile_id: activeProfileId,
       fit_profiles: profiles,
       saved_product_ids: savedIds,
+      anonymized_fit_feedback_ledger: feedbackLedger,
     });
     showToast('Exported your local APTUM profiles and saved items.');
   };
@@ -290,11 +371,16 @@ export function App() {
                   Scan once with AI or enter your measurements to unlock your exact size across {activeBrandCount} global &amp; regional brands before you buy.
                 </p>
 
-                <div className="mt-8 flex w-full max-w-2xl flex-col gap-3.5 sm:flex-row sm:items-center sm:gap-4">
+                <p className="mt-7 inline-flex items-center gap-1.5 text-xs font-medium text-[#93c5fd]">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span>Photos are taken for fit profile extraction and are immediately deleted.</span>
+                </p>
+
+                <div className="mt-3 flex w-full max-w-3xl flex-col gap-3.5 sm:flex-row sm:items-center sm:gap-3.5">
                   <button
                     type="button"
                     onClick={() => setAiScanModalOpen(true)}
-                    className="group relative inline-flex w-full shrink-0 items-center justify-center gap-3 rounded-xl bg-gradient-to-r from-[#ffffff] via-[#f4f8ff] to-[#dbeafe] px-7 py-4 text-[15.5px] font-semibold tracking-[-0.01em] text-[#09090b] shadow-[0_0_32px_rgba(96,165,250,0.32)] ring-1 ring-[#60a5fa]/45 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_0_42px_rgba(96,165,250,0.48)] active:translate-y-0 sm:w-auto sm:min-w-[250px]"
+                    className="group relative inline-flex w-full shrink-0 items-center justify-center gap-3 rounded-xl bg-gradient-to-r from-[#ffffff] via-[#f4f8ff] to-[#dbeafe] px-7 py-4 text-[15.5px] font-semibold tracking-[-0.01em] text-[#09090b] shadow-[0_0_32px_rgba(96,165,250,0.32)] ring-1 ring-[#60a5fa]/45 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_0_42px_rgba(96,165,250,0.48)] active:translate-y-0 sm:w-auto sm:min-w-[235px]"
                   >
                     <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#2563eb]/12 text-[#2563eb] transition-transform duration-200 group-hover:scale-105">
                       <Camera className="h-4 w-4" />
@@ -320,14 +406,21 @@ export function App() {
                   </div>
                 </div>
 
-                {/* Clean single methodology link */}
-                <div className="mt-6 flex items-center text-xs text-[#7e7e8c]">
+                {/* Clean minimal secondary links */}
+                <div className="mt-6 flex flex-wrap items-center gap-5 text-xs text-[#7e7e8c]">
                   <button
                     type="button"
                     onClick={() => setPolicyDoc('methodology')}
                     className="text-[#a1a1aa] underline decoration-[#343442] underline-offset-4 transition-colors hover:text-[#ffffff] hover:decoration-[#60a5fa]"
                   >
                     How it works
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleNavigateSection('style-elevation')}
+                    className="text-[#a1a1aa] underline decoration-[#343442] underline-offset-4 transition-colors hover:text-[#ffffff] hover:decoration-[#60a5fa]"
+                  >
+                    Elevate your style
                   </button>
                 </div>
               </div>
@@ -343,20 +436,31 @@ export function App() {
             profiles={profiles}
             isSessionOnlyProfile={Boolean(sessionProfile)}
             savedIds={savedIds}
+            dynamicBrandOffsets={dynamicBrandOffsets}
+            feedbackBySku={feedbackBySku}
+            onSubmitFitFeedback={handleSubmitCatalogFeedback}
             onToggleSave={handleToggleSave}
-            onSelectProduct={setSelectedProduct}
+            onSelectProduct={handleOpenProductDetail}
             onOpenProfile={() => setProfileModalOpen(true)}
             onSelectProfile={handleSelectProfile}
             onOpenAiScan={() => setAiScanModalOpen(true)}
+            externalSearch={externalCatalogSearch}
           />
 
-          <VerifiedPilotSection
-            products={dataset.products}
-            brands={dataset.brands}
-            charts={dataset.size_charts}
-            measurements={dataset.measurements}
-            profile={activeProfile}
-          />
+          <section
+            id="style-elevation"
+            aria-label="Elevate Your Style"
+            className="border-t border-[#23232c] bg-[#09090b] py-10"
+          >
+            <div className="mx-auto max-w-6xl px-6">
+              <StyleElevationCard
+                profile={activeProfile}
+                dynamicBrandOffsets={dynamicBrandOffsets}
+                onOpenAiScan={() => setAiScanModalOpen(true)}
+                onShopPiece={handleShopCatalogQuery}
+              />
+            </div>
+          </section>
 
           <ShortlistSection
             savedProducts={savedProducts}
@@ -368,7 +472,7 @@ export function App() {
               showToast('Cleared all saved items.');
             }}
             onExportPersonalData={handleExportPersonalData}
-            onSelectProduct={setSelectedProduct}
+            onSelectProduct={handleOpenProductDetail}
           />
       </main>
 
@@ -410,10 +514,19 @@ export function App() {
             >
               Contact Us
             </button>
+            <PWAInstallButton />
           </nav>
         </div>
         <div className="mx-auto mt-5 max-w-6xl border-t border-[#181820] px-6 pt-4 text-[11px] leading-relaxed text-[#6b6b7a]">
-          All software development, interface design, sizing architecture, and source code of APTUM are solely developed and owned by the founder through independent intellectual development, with full rights reserved over the entire platform except third-party product photographs. None of the clothing pictures shown belong to us—all product images and trademarks belong exclusively to their respective clothing companies and official retailers. All prices are converted to Singapore Dollars (SGD). For any queries or rights requests, please{' '}
+          Product photos and trademarks belong exclusively to their respective brands and official retailers. All prices are shown in Singapore Dollars (SGD). See{' '}
+          <button
+            type="button"
+            onClick={() => setPolicyDoc('terms')}
+            className="text-[#9ca3af] underline underline-offset-2 hover:text-[#f5f5f7]"
+          >
+            Copyright &amp; Terms
+          </button>{' '}
+          for full rights details, or{' '}
           <button
             type="button"
             onClick={() => setContactModalOpen(true)}
@@ -432,8 +545,13 @@ export function App() {
         charts={dataset.size_charts}
         measurements={dataset.measurements}
         profile={activeProfile}
+        dynamicBrandOffsets={dynamicBrandOffsets}
+        recordedCatalogOutcome={
+          selectedProduct ? (feedbackBySku[selectedProduct.product_id] ?? null) : null
+        }
+        onSubmitCatalogFeedback={handleSubmitCatalogFeedback}
         isSaved={selectedProduct ? savedIds.includes(selectedProduct.product_id) : false}
-        onClose={() => setSelectedProduct(null)}
+        onClose={handleCloseProductDetail}
         onToggleSave={handleToggleSave}
         onOpenProfile={() => setProfileModalOpen(true)}
         onOpenAiScan={() => {
@@ -447,6 +565,9 @@ export function App() {
         open={profileModalOpen}
         activeProfile={activeProfile}
         profiles={profiles}
+        brands={dataset.brands}
+        charts={dataset.size_charts}
+        measurements={dataset.measurements}
         onClose={() => setProfileModalOpen(false)}
         onSaveProfile={(next, isNew) =>
           handleUpsertProfile(next, isNew ? 'save_new' : 'update_active')
@@ -471,6 +592,9 @@ export function App() {
           window.setTimeout(() => {
             document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth' });
           }, 120);
+        }}
+        onShopCatalogPiece={(query) => {
+          handleShopCatalogQuery(query);
         }}
       />
 

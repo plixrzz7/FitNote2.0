@@ -13,7 +13,7 @@ const EXACT_PDP_PATTERNS: RegExp[] = [
   /beyondthevines\.com\/products\/[^/?#]+/i,
   /thetinselrack\.com\/products\/[^/?#]+/i,
   /ingoodcompany\.asia\/products\/[^/?#]+/i,
-  /oursecondnature\.com\/home\/\d+-[^/?#]+\.html/i,
+  /oursecondnature\.com\/[^/]+\/\d+-[^/?#]+\.html/i,
   /lovebonito\.com\/sg\/[^/?#]+-[a-z0-9]+\.html/i,
   /hm\.com\/en_sg\/productpage\.\d+\.html/i,
   /zara\.com\/sg\/en\/[^/]+-p\d+/i,

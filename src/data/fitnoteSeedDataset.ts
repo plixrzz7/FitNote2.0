@@ -1,32 +1,34 @@
-import { convertToCm } from '../lib/sizingEngine';
-import type { FitNoteDataset, Measurement, MeasurementType, MeasurementUnit, Product } from '../types/fitnote';
+import { convertToCm } from '../lib/sizingEngine.ts';
+import type { FitNoteDataset, Measurement, MeasurementType, MeasurementUnit, Product } from '../types/fitnote.ts';
 import {
   WARDROBE_EXPANSION_BRANDS,
   WARDROBE_EXPANSION_RETAILERS,
-} from './aptumWardrobeExpansion';
+} from './aptumWardrobeExpansion.ts';
 import {
   ATELIER_EXPANSION_BRANDS,
   ATELIER_EXPANSION_RETAILERS,
-} from './atelierCatalogExpansion';
+} from './atelierCatalogExpansion.ts';
 import {
   EVERYDAY_BRANDS,
   EVERYDAY_RETAILERS,
-} from './everydayEssentialsCatalog';
+} from './everydayEssentialsCatalog.ts';
 import {
   EXPANDED_BRANDS,
   EXPANDED_RETAILERS,
-} from './expandedGlobalCatalog';
+} from './expandedGlobalCatalog.ts';
 import {
   GLOBAL_VERIFIED_BRANDS,
   GLOBAL_VERIFIED_RETAILERS,
   createGlobalVerifiedProducts,
-} from './globalVerifiedCatalog';
+} from './globalVerifiedCatalog.ts';
 import {
   EXTRA_VERIFIED_BRANDS,
   EXTRA_VERIFIED_RETAILERS,
   createLiveVerifiedProducts,
-} from './liveVerifiedCatalog';
-import { createOfficialBrandCharts } from './officialBrandCharts';
+} from './liveVerifiedCatalog.ts';
+import { createOfficialBrandCharts } from './officialBrandCharts.ts';
+import { createRestoredBrandProducts } from './restoredBrandCatalog.ts';
+import { createStreetEssentialsProducts } from './streetEssentialsVerifiedCatalog.ts';
 
 function makeMeasurement(
   id: string,
@@ -62,6 +64,8 @@ export function createFounderSeedDataset(): FitNoteDataset {
   const products: Product[] = [
     ...createLiveVerifiedProducts(),
     ...createGlobalVerifiedProducts(),
+    ...createStreetEssentialsProducts(),
+    ...createRestoredBrandProducts(),
   ];
   const officialBrandData = createOfficialBrandCharts();
   const liveCottonOnBodyUrl =

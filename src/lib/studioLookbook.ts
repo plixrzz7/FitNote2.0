@@ -331,7 +331,9 @@ export function getStudioAssetKey(input: string | GarmentHint): StudioAssetKey {
     !title.includes('zip-up') &&
     !title.includes('zip up') &&
     !title.includes('zip jacket') &&
-    !title.includes('polo')
+    !title.includes('polo') &&
+    !title.includes('bomber') &&
+    !title.includes('blouson')
   ) {
     if (
       !title.includes('hoodie') &&

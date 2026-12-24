@@ -2,6 +2,7 @@ import React from 'react';
 import { Camera } from 'lucide-react';
 import type { FitProfile } from '../types/fitnote';
 import { AptumLogo } from './AptumLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
   onNavigateSection: (sectionId: string) => void;
@@ -30,7 +31,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="sticky top-0 z-30 border-b border-[#23232c] bg-[#09090b]/88 text-[#f5f5f7] backdrop-blur-xl">
-      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-8 px-6">
+      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-2 px-3 sm:gap-8 sm:px-6">
         {/* Zone 1: Brand wordmark */}
         <button
           type="button"
@@ -52,10 +53,10 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onNavigateSection('pilot')}
+            onClick={() => onNavigateSection('style-elevation')}
             className="whitespace-nowrap shrink-0 text-[13.5px] font-medium text-[#a1a1aa] transition-colors hover:text-[#ffffff] hover:underline decoration-[#60a5fa]/60 underline-offset-4"
           >
-            Size Checker
+            AI Stylist
           </button>
           <button
             type="button"
@@ -73,12 +74,13 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         </nav>
 
-        {/* Zone 3: Single Primary Action */}
-        <div className="flex shrink-0 items-center">
+        {/* Zone 3: Quick Install + Primary Action */}
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <PWAInstallButton variant="header" />
           <button
             type="button"
             onClick={onOpenAiScan}
-            className="inline-flex whitespace-nowrap shrink-0 items-center gap-2 rounded-lg bg-[#ffffff] px-4 py-2 text-xs font-semibold tracking-[0.01em] text-[#09090b] transition-colors hover:bg-[#e4e4e7] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#60a5fa]"
+            className="inline-flex whitespace-nowrap shrink-0 items-center gap-1.5 rounded-lg bg-[#ffffff] px-2.5 py-2 text-xs font-semibold tracking-[0.01em] text-[#09090b] transition-colors hover:bg-[#e4e4e7] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#60a5fa] sm:gap-2 sm:px-4"
           >
             <Camera className="h-3.5 w-3.5 text-[#2563eb]" />
             <span>AI Fit Scan</span>

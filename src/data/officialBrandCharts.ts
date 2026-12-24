@@ -1,5 +1,5 @@
-import { convertToCm } from '../lib/sizingEngine';
-import type { Measurement, MeasurementType, SizeChart } from '../types/fitnote';
+import { convertToCm } from '../lib/sizingEngine.ts';
+import type { Measurement, MeasurementType, SizeChart } from '../types/fitnote.ts';
 
 interface BodyRowSpec {
   size: string;

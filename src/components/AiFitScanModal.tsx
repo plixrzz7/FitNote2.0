@@ -6,10 +6,11 @@ import {
   BookmarkCheck,
   Camera,
   CheckCircle2,
+  ChevronDown,
   FlipHorizontal2,
-  Loader2,
   Plus,
   RefreshCw,
+  Search,
   ShieldCheck,
   Sparkles,
   SwitchCamera,
@@ -20,15 +21,21 @@ import {
   X,
 } from 'lucide-react';
 import {
-  BRAND_CALIBRATION_SPECS,
-  type BrandAnchorCut,
-  type BrandAnchorGarmentType,
+  buildFrameStyleAdvice,
   type FrameSomatotype,
+  type FrameStyleAdvice,
 } from '../lib/aptumAnthropometrics';
+import {
+  createRequestDebouncer,
+  runViewTransition,
+  triggerHaptic,
+} from '../lib/microInteractions';
 import { compareBodyProfileToChart } from '../lib/sizingEngine';
+import { getCategoryStyleGuidance } from '../lib/styleRecommendations';
+import { RadialScanPulse } from './RadialScanPulse';
+import { StyleElevationCard } from './StyleElevationCard';
 import type {
   Brand,
-  FitFeedbackOutcome,
   FitPreference,
   FitProfile,
   Measurement,
@@ -66,6 +73,7 @@ interface AiFitScanResult {
   adaptations_applied?: string[];
   frame_summary: string;
   fit_tips: string[];
+  style_advice?: FrameStyleAdvice;
 }
 
 interface AiFitScanModalProps {
@@ -77,26 +85,90 @@ interface AiFitScanModalProps {
   measurements: Measurement[];
   onClose: () => void;
   onSaveProfile: (profile: FitProfile, mode: 'save_new' | 'update_active' | 'session_only') => void;
+  onShopCatalogPiece?: (query: string) => void;
 }
 
 type CaptureTab = 'upload' | 'camera';
 type CameraFacing = 'environment' | 'user';
 type TimerOption = 0 | 3 | 5 | 10;
 type ScanDepartmentChoice = 'Auto' | ShopperDepartment;
-type WizardStep = 1 | 2 | 3 | 4;
+type WizardStep = 1 | 2 | 3;
+type PassportCut = 'regular' | 'slim' | 'oversized';
 
 const STEP_LABELS: Record<WizardStep, string> = {
   1: 'Photo',
   2: 'Height & Weight',
-  3: 'Build & Fit',
-  4: 'Optional Boost',
+  3: 'Fit Preference',
 };
 
-const KNOWN_BRAND_OPTIONS = Object.keys(BRAND_CALIBRATION_SPECS);
-const KNOWN_SIZE_OPTIONS = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL'] as const;
-const TROUSER_WAIST_OPTIONS = [
-  24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 36, 38, 40, 42,
-] as const;
+const FIT_PREFERENCE_OPTIONS: ReadonlyArray<{
+  id: FitPreference;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'fitted',
+    label: 'Fitted',
+    description: 'Hugs your body closely with minimal extra fabric.',
+  },
+  {
+    id: 'regular',
+    label: 'Regular',
+    description: 'Balanced everyday drape—not tight, not baggy.',
+  },
+  {
+    id: 'relaxed',
+    label: 'Relaxed',
+    description: 'Extra room across chest, waist, and legs for easy movement.',
+  },
+  {
+    id: 'oversized',
+    label: 'Oversized',
+    description: 'Dropped shoulders and a boxy, intentionally roomy silhouette.',
+  },
+];
+
+const POPULAR_BRAND_ORDER: readonly string[] = [
+  'Uniqlo',
+  'Zara',
+  'H&M',
+  'Cotton On',
+  'Nike',
+  'Adidas',
+  'Love, Bonito',
+  'COS',
+  "Levi's",
+  'Puma',
+  'lululemon',
+  'MUJI',
+  'Mango',
+  'Pull&Bear',
+];
+
+function splitSizeLabel(raw: string): { primary: string; secondary: string | null } {
+  const match = raw.trim().match(/^([^(]+?)\s*\(([^)]+)\)$/);
+  if (!match) {
+    return { primary: raw.trim(), secondary: null };
+  }
+  return { primary: match[1].trim(), secondary: match[2].trim() };
+}
+
+function inferSomatotypeFromBuild(detectedBuild?: string): FrameSomatotype {
+  const lower = (detectedBuild ?? '').toLowerCase();
+  if (lower.includes('lean') || lower.includes('slim') || lower.includes('narrow')) {
+    return 'lean_slim';
+  }
+  if (lower.includes('athletic') || lower.includes('taper')) {
+    return 'athletic_taper';
+  }
+  if (lower.includes('curvy') || lower.includes('full')) {
+    return 'curvy_full';
+  }
+  if (lower.includes('broad') || lower.includes('muscular') || lower.includes('wide')) {
+    return 'broad_muscular';
+  }
+  return 'balanced_average';
+}
 
 function cmToFeetInches(cmValue: number): string {
   if (!Number.isFinite(cmValue) || cmValue <= 0) return '';
@@ -108,7 +180,7 @@ function cmToFeetInches(cmValue: number): string {
 
 async function compressImageToJpegBase64(
   source: File | Blob,
-  maxDimension = 600
+  maxDimension = 768
 ): Promise<{ dataUrl: string; base64: string; mimeType: 'image/jpeg' }> {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(source);
@@ -126,7 +198,7 @@ async function compressImageToJpegBase64(
           throw new Error('Could not initialize image processor.');
         }
         ctx.drawImage(img, 0, 0, width, height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
         const base64 = dataUrl.split(',')[1] ?? '';
         URL.revokeObjectURL(objectUrl);
         resolve({ dataUrl, base64, mimeType: 'image/jpeg' });
@@ -152,32 +224,47 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
   measurements,
   onClose,
   onSaveProfile,
+  onShopCatalogPiece,
 }) => {
   const [step, setStep] = useState<WizardStep>(1);
   const [captureTab, setCaptureTab] = useState<CaptureTab>('upload');
   const [unitSystem, setUnitSystem] = useState<'metric' | 'imperial'>('metric');
-  const [heightCm, setHeightCm] = useState<string>('170');
-  const [heightFt, setHeightFt] = useState<string>('5');
-  const [heightIn, setHeightIn] = useState<string>('7');
+  const [heightCm, setHeightCm] = useState<string>('');
+  const [heightFt, setHeightFt] = useState<string>('');
+  const [heightIn, setHeightIn] = useState<string>('');
+  const [aiEstimatedHeightCm, setAiEstimatedHeightCm] = useState<number | null>(null);
+  const [heightEstimateNote, setHeightEstimateNote] = useState<string>('');
+  const [heightEstimateConfidence, setHeightEstimateConfidence] = useState<'high' | 'medium' | 'low' | null>(null);
+  const [isEstimatingHeight, setIsEstimatingHeight] = useState<boolean>(false);
+  const [heightEditedManually, setHeightEditedManually] = useState<boolean>(false);
+  const heightEditedManuallyRef = useRef<boolean>(false);
+  const heightEstimateCacheRef = useRef<
+    Map<
+      string,
+      {
+        estimated_height_cm: number | null;
+        detected_department: ShopperDepartment;
+        confidence: 'high' | 'medium' | 'low';
+        note: string;
+      }
+    >
+  >(new Map());
+  const lastEstimatedPhotoSigRef = useRef<string>('');
   const [weightKg, setWeightKg] = useState<string>('');
   const [weightLbs, setWeightLbs] = useState<string>('');
   const [departmentChoice, setDepartmentChoice] = useState<ScanDepartmentChoice>(
     activeProfile?.department ?? 'Auto'
   );
-  const [userBuild, setUserBuild] = useState<'auto' | FrameSomatotype>('auto');
   const [resolvedDepartment, setResolvedDepartment] = useState<ShopperDepartment>('Unisex');
   const [passportCategory, setPassportCategory] = useState<'Tops' | 'Trousers'>('Tops');
+  const [passportCut, setPassportCut] = useState<PassportCut>('regular');
+  const [brandSearch, setBrandSearch] = useState<string>('');
+  const [showAllBrands, setShowAllBrands] = useState<boolean>(false);
+  const [showBrandSizesSection, setShowBrandSizesSection] = useState<boolean>(false);
+  const [showMeasurementsEditor, setShowMeasurementsEditor] = useState<boolean>(false);
   const [preference, setPreference] = useState<FitPreference>(
     activeProfile?.preference ?? 'regular'
   );
-
-  // Step 4 optional anchors
-  const [trouserWaist, setTrouserWaist] = useState<string>('');
-  const [knownBrand, setKnownBrand] = useState<string>('');
-  const [knownSize, setKnownSize] = useState<string>('');
-  const [knownGarmentType, setKnownGarmentType] = useState<BrandAnchorGarmentType>('top');
-  const [knownGarmentCut, setKnownGarmentCut] = useState<BrandAnchorCut>('regular');
-  const [knownFitFeel, setKnownFitFeel] = useState<FitFeedbackOutcome>('perfect');
 
   // Photos & Upgraded Camera state (default rear camera, flip switch, unmirrored default, self-timer)
   const [photos, setPhotos] = useState<ScanPhotoItem[]>([]);
@@ -228,23 +315,6 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
     }, 650);
     return () => clearInterval(interval);
   }, [isAnalyzing]);
-
-  const filteredBrandOptions = useMemo(() => {
-    if (departmentChoice === 'Men') {
-      return KNOWN_BRAND_OPTIONS.filter((b) => b.includes('(Men)') || b.includes('(Unisex)'));
-    }
-    if (departmentChoice === 'Women') {
-      return KNOWN_BRAND_OPTIONS.filter((b) => b.includes('(Women)') || b.includes('(Unisex)'));
-    }
-    return KNOWN_BRAND_OPTIONS;
-  }, [departmentChoice]);
-
-  const validBrandSizeOptions = useMemo(() => {
-    if (!knownBrand || !BRAND_CALIBRATION_SPECS[knownBrand]) {
-      return [...KNOWN_SIZE_OPTIONS];
-    }
-    return Object.keys(BRAND_CALIBRATION_SPECS[knownBrand]);
-  }, [knownBrand]);
 
   const clearCountdown = useCallback(() => {
     if (timerIntervalRef.current !== null) {
@@ -494,6 +564,15 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
 
   const handleRemovePhoto = (id: string) => {
     setPhotos((prev) => prev.filter((p) => p.id !== id));
+    lastEstimatedPhotoSigRef.current = '';
+    setAiEstimatedHeightCm(null);
+    setHeightEstimateNote('');
+    setHeightEstimateConfidence(null);
+    if (!heightEditedManuallyRef.current) {
+      setHeightCm('');
+      setHeightFt('');
+      setHeightIn('');
+    }
     if (photos.length <= 1) {
       setScanResult(null);
     }
@@ -526,15 +605,111 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
     setUnitSystem(next);
   };
 
+  const applyEstimatedHeightValue = useCallback((cm: number) => {
+    const rounded = Math.round(cm);
+    setAiEstimatedHeightCm(rounded);
+    if (!heightEditedManuallyRef.current) {
+      setHeightCm(String(rounded));
+      const totalIn = Math.round(rounded / 2.54);
+      setHeightFt(String(Math.floor(totalIn / 12)));
+      setHeightIn(String(totalIn % 12));
+    }
+  }, []);
+
+  const estimateHeightFromPhotos = useCallback(
+    async (photoList: ScanPhotoItem[]) => {
+      if (photoList.length === 0) return;
+      // Send only the single best front photo for instant latency & minimal token spend
+      const primary = photoList.find((p) => p.angle === 'front') ?? photoList[0];
+      const sig = `${primary.angle}:${primary.base64.slice(0, 96)}:${primary.base64.length}`;
+      if (lastEstimatedPhotoSigRef.current === sig && (aiEstimatedHeightCm !== null || heightEstimateNote.length > 0)) {
+        return;
+      }
+
+      const cached = heightEstimateCacheRef.current.get(sig);
+      if (cached) {
+        lastEstimatedPhotoSigRef.current = sig;
+        setHeightEstimateConfidence(cached.confidence);
+        setHeightEstimateNote(cached.note);
+        if (cached.estimated_height_cm !== null) {
+          applyEstimatedHeightValue(cached.estimated_height_cm);
+        } else {
+          setAiEstimatedHeightCm(null);
+        }
+        return;
+      }
+
+      lastEstimatedPhotoSigRef.current = sig;
+      setIsEstimatingHeight(true);
+      try {
+        const res = await fetch('/api/ai-estimate-height', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            images: [
+              {
+                imageBase64: primary.base64,
+                mimeType: primary.mimeType,
+                angle: primary.angle,
+              },
+            ],
+          }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          estimated_height_cm?: number | null;
+          detected_department?: ShopperDepartment;
+          confidence?: 'high' | 'medium' | 'low';
+          note?: string;
+        };
+        if (res.ok && data.ok) {
+          const dept = data.detected_department ?? 'Unisex';
+          const est = typeof data.estimated_height_cm === 'number' ? data.estimated_height_cm : null;
+          const conf = data.confidence ?? 'medium';
+          const note = data.note ?? '';
+          heightEstimateCacheRef.current.set(sig, {
+            estimated_height_cm: est,
+            detected_department: dept,
+            confidence: conf,
+            note,
+          });
+          setHeightEstimateConfidence(conf);
+          setHeightEstimateNote(note);
+          if (est !== null) {
+            applyEstimatedHeightValue(est);
+            triggerHaptic('lock');
+          } else {
+            setAiEstimatedHeightCm(null);
+          }
+        }
+      } catch {
+        // Silent fallback: user can still enter height manually
+      } finally {
+        setIsEstimatingHeight(false);
+      }
+    },
+    [aiEstimatedHeightCm, heightEstimateNote, applyEstimatedHeightValue]
+  );
+
+  // Eagerly estimate height in the background as soon as a photo is added (0 ms wait on Step 2)
+  useEffect(() => {
+    if (open && !scanResult && photos.length > 0 && (step === 1 || step === 2)) {
+      void estimateHeightFromPhotos(photos);
+    }
+  }, [open, step, scanResult, photos, estimateHeightFromPhotos]);
+
   const getParsedHeightAndWeight = () => {
-    const parsedHeight =
-      unitSystem === 'imperial'
-        ? Math.round(
-            (Number.parseFloat(heightFt || '0') * 12 + Number.parseFloat(heightIn || '0')) *
-              2.54 *
-              10
-          ) / 10
-        : Number.parseFloat(heightCm);
+    let parsedHeight: number | null = null;
+    if (unitSystem === 'imperial') {
+      const hasImperial = heightFt.trim().length > 0 || heightIn.trim().length > 0;
+      if (hasImperial) {
+        const ft = Number.parseFloat(heightFt || '0');
+        const inches = Number.parseFloat(heightIn || '0');
+        parsedHeight = Math.round((ft * 12 + inches) * 2.54 * 10) / 10;
+      }
+    } else if (heightCm.trim().length > 0) {
+      parsedHeight = Number.parseFloat(heightCm);
+    }
 
     const parsedWeight =
       unitSystem === 'imperial'
@@ -556,16 +731,20 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
         return;
       }
       stopCamera();
-      setStep(2);
+      triggerHaptic('tap');
+      runViewTransition(() => setStep(2));
       return;
     }
     if (step === 2) {
       const { parsedHeight, parsedWeight } = getParsedHeightAndWeight();
-      if (!Number.isFinite(parsedHeight) || parsedHeight < 120 || parsedHeight > 230) {
+      if (
+        parsedHeight !== null &&
+        (!Number.isFinite(parsedHeight) || parsedHeight < 120 || parsedHeight > 230)
+      ) {
         setStepError(
           unitSystem === 'imperial'
-            ? 'Please enter a height between 4 ft 0 in and 7 ft 6 in.'
-            : 'Please enter a height between 120 cm and 230 cm.'
+            ? 'Please enter a height between 4 ft 0 in and 7 ft 6 in (or leave blank for AI).'
+            : 'Please enter a height between 120 cm and 230 cm (or leave blank for AI).'
         );
         return;
       }
@@ -580,24 +759,25 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
         );
         return;
       }
-      setStep(3);
-      return;
-    }
-    if (step === 3) {
-      setStep(4);
+      triggerHaptic('tap');
+      runViewTransition(() => setStep(3));
     }
   };
 
   const scanCacheRef = useRef<Map<string, AiFitScanResult>>(new Map());
-  const lastScanAttemptRef = useRef<number>(0);
+  const debouncerRef = useRef(createRequestDebouncer(1200));
+  const scanAbortRef = useRef<AbortController | null>(null);
 
   const runAiFitScan = async (photoList: ScanPhotoItem[]) => {
     setApiError('');
     setStepError('');
     const { parsedHeight, parsedWeight } = getParsedHeightAndWeight();
 
-    if (!Number.isFinite(parsedHeight) || parsedHeight < 120 || parsedHeight > 230) {
-      setApiError('Enter a valid height so APTUM can scale your photo accurately.');
+    if (
+      parsedHeight !== null &&
+      (!Number.isFinite(parsedHeight) || parsedHeight < 120 || parsedHeight > 230)
+    ) {
+      setApiError('Enter a valid height between 120 cm and 230 cm, or leave it blank for AI estimation.');
       return;
     }
     if (photoList.length === 0) {
@@ -605,47 +785,46 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
       return;
     }
 
-    const now = Date.now();
-    if (isAnalyzing || now - lastScanAttemptRef.current < 1200) {
+    if (isAnalyzing || !debouncerRef.current.canFire()) {
       return;
     }
-    lastScanAttemptRef.current = now;
-
-    const parsedTrouserWaist = trouserWaist ? Number.parseFloat(trouserWaist) : null;
+    debouncerRef.current.markFired();
 
     const cacheKey = JSON.stringify({
       height: parsedHeight,
       weight: parsedWeight,
-      trouserWaist: parsedTrouserWaist,
       dept: departmentChoice,
-      build: userBuild,
       pref: preference,
-      knownBrand,
-      knownSize,
-      knownGarmentType,
-      knownGarmentCut,
-      knownFitFeel,
       photos: photoList.map((p) => `${p.angle}:${p.base64.slice(0, 120)}:${p.base64.length}`).join('|'),
     });
 
     if (scanCacheRef.current.has(cacheKey)) {
       const cached = scanCacheRef.current.get(cacheKey)!;
-      setScanResult(cached);
-      setResolvedDepartment(
-        departmentChoice === 'Auto' ? cached.detected_department : departmentChoice
-      );
-      setEditChest(String(cached.chest_cm));
-      setEditWaist(String(cached.waist_cm));
-      setEditHips(String(cached.hips_cm));
-      setEditInseam(String(cached.inseam_cm));
-      setSaveChoice('ask');
+      triggerHaptic('lock');
+      runViewTransition(() => {
+        setScanResult(cached);
+        setResolvedDepartment(
+          departmentChoice === 'Auto' ? cached.detected_department : departmentChoice
+        );
+        setEditChest(String(cached.chest_cm));
+        setEditWaist(String(cached.waist_cm));
+        setEditHips(String(cached.hips_cm));
+        setEditInseam(String(cached.inseam_cm));
+        setSaveChoice('ask');
+      });
       return;
     }
 
+    scanAbortRef.current?.abort();
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+
+    triggerHaptic('tap');
     setIsAnalyzing(true);
     try {
       const response = await fetch('/api/ai-fit-scan', {
         method: 'POST',
+        signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           images: photoList.map((p) => ({
@@ -655,20 +834,8 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
           })),
           heightCm: parsedHeight,
           weightKg: parsedWeight,
-          trouserWaistInches: parsedTrouserWaist,
           department: departmentChoice,
-          userBuild: userBuild === 'auto' ? undefined : userBuild,
           preference,
-          knownBrandRef:
-            knownBrand && knownSize
-              ? {
-                  brand: knownBrand,
-                  size: knownSize,
-                  garmentType: knownGarmentType,
-                  garmentCut: knownGarmentCut,
-                  fitFeel: knownFitFeel,
-                }
-              : undefined,
           fitFeedbackHistory: activeProfile?.fit_feedback?.slice(0, 6),
         }),
       });
@@ -684,16 +851,21 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
       }
 
       scanCacheRef.current.set(cacheKey, payload.scan);
-      setScanResult(payload.scan);
-      setResolvedDepartment(
-        departmentChoice === 'Auto' ? payload.scan.detected_department : departmentChoice
-      );
-      setEditChest(String(payload.scan.chest_cm));
-      setEditWaist(String(payload.scan.waist_cm));
-      setEditHips(String(payload.scan.hips_cm));
-      setEditInseam(String(payload.scan.inseam_cm));
-      setSaveChoice('ask');
+      triggerHaptic(payload.scan.photo_usable ? 'lock' : 'warning');
+      runViewTransition(() => {
+        setScanResult(payload.scan!);
+        setResolvedDepartment(
+          departmentChoice === 'Auto' ? payload.scan!.detected_department : departmentChoice
+        );
+        setEditChest(String(payload.scan!.chest_cm));
+        setEditWaist(String(payload.scan!.waist_cm));
+        setEditHips(String(payload.scan!.hips_cm));
+        setEditInseam(String(payload.scan!.inseam_cm));
+        setSaveChoice('ask');
+      });
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      triggerHaptic('warning');
       setApiError(
         err instanceof Error ? err.message : 'Unable to reach APTUM AI right now. Please try again.'
       );
@@ -701,6 +873,22 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
       setIsAnalyzing(false);
     }
   };
+
+  const resolvedStyleAdvice: FrameStyleAdvice | null = useMemo(() => {
+    if (!scanResult || !scanResult.photo_usable) return null;
+    if (
+      scanResult.style_advice &&
+      scanResult.style_advice.best_top_cuts?.length > 0 &&
+      scanResult.style_advice.best_bottom_cuts?.length > 0
+    ) {
+      return scanResult.style_advice;
+    }
+    return buildFrameStyleAdvice(
+      inferSomatotypeFromBuild(scanResult.detected_build),
+      resolvedDepartment,
+      scanResult.estimated_height_cm || 170
+    );
+  }, [scanResult, resolvedDepartment]);
 
   const liveCandidateProfile: FitProfile | null = useMemo(() => {
     if (!scanResult || !scanResult.photo_usable) return null;
@@ -725,7 +913,12 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
       waist_cm: toNum(editWaist, scanResult.waist_cm),
       hips_cm: toNum(editHips, scanResult.hips_cm),
       inseam_cm: toNum(editInseam, scanResult.inseam_cm),
+      height_cm: scanResult.estimated_height_cm || null,
+      shoulder_width_cm: scanResult.shoulder_width_cm || undefined,
       preference,
+      detected_build: scanResult.detected_build,
+      frame_somatotype: inferSomatotypeFromBuild(scanResult.detected_build),
+      style_advice: resolvedStyleAdvice ?? undefined,
       fit_feedback:
         saveChoice === 'update_active' && activeProfile ? activeProfile.fit_feedback : undefined,
       updated_at: new Date().toISOString(),
@@ -743,6 +936,7 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
     editHips,
     editInseam,
     preference,
+    resolvedStyleAdvice,
   ]);
 
   const brandPassport = useMemo(() => {
@@ -761,7 +955,7 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
       c.applicable_categories.length === 0 ||
       c.applicable_categories.some((cat) => cat.toLowerCase() === passportCategory.toLowerCase());
 
-    return brands
+    const entries = brands
       .map((brand) => {
         const brandCharts = officialBodyCharts.filter((c) => c.brand_id === brand.brand_id);
         const catCharts = brandCharts.filter(matchesCategory);
@@ -779,25 +973,128 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
           liveCandidateProfile,
           passportCategory
         );
+
+        let displaySize = outcome.recommended_size ?? null;
+        let cutGuidance = 'Outside chart range';
+
+        if (outcome.status === 'matched' && outcome.recommended_size) {
+          const baseIdx = outcome.rows.findIndex((r) => r.size_label === outcome.recommended_size);
+          const baseRow = baseIdx >= 0 ? outcome.rows[baseIdx] : null;
+          const smallerRow = baseIdx > 0 ? outcome.rows[baseIdx - 1] : null;
+          const largerRow =
+            baseIdx >= 0 && baseIdx < outcome.rows.length - 1 ? outcome.rows[baseIdx + 1] : null;
+
+          // Negative delta means chart midpoint is smaller than user's body (snugger fit)
+          const primaryDelta =
+            passportCategory === 'Tops'
+              ? (baseRow?.chest_delta_cm ?? baseRow?.waist_delta_cm ?? null)
+              : (baseRow?.waist_delta_cm ?? baseRow?.hips_delta_cm ?? null);
+
+          const baseShort = splitSizeLabel(outcome.recommended_size).primary;
+
+          if (passportCut === 'regular') {
+            displaySize = outcome.recommended_size;
+            cutGuidance = outcome.between_sizes_note
+              ? 'Between sizes · size up for extra ease'
+              : 'True to size for regular cuts';
+          } else if (passportCut === 'slim') {
+            if (
+              largerRow &&
+              ((primaryDelta !== null && primaryDelta <= -0.5) ||
+                liveCandidateProfile.preference === 'relaxed' ||
+                liveCandidateProfile.preference === 'oversized')
+            ) {
+              displaySize = largerRow.size_label;
+              cutGuidance = `Sized up from ${baseShort} for slim cuts`;
+            } else if (
+              largerRow &&
+              primaryDelta !== null &&
+              primaryDelta <= 1.2 &&
+              liveCandidateProfile.preference !== 'fitted'
+            ) {
+              displaySize = outcome.recommended_size;
+              cutGuidance = `Snug fit · or ${splitSizeLabel(largerRow.size_label).primary} for breathing room`;
+            } else {
+              displaySize = outcome.recommended_size;
+              cutGuidance = 'True to size for slim cuts';
+            }
+          } else {
+            // oversized / boxy cut
+            if (
+              smallerRow &&
+              (liveCandidateProfile.preference === 'fitted' ||
+                (primaryDelta !== null &&
+                  primaryDelta >= 1.5 &&
+                  liveCandidateProfile.preference === 'regular'))
+            ) {
+              displaySize = smallerRow.size_label;
+              cutGuidance = `Sized down from ${baseShort} for a cleaner line`;
+            } else if (smallerRow) {
+              displaySize = outcome.recommended_size;
+              cutGuidance = `Relaxed drape · or ${splitSizeLabel(smallerRow.size_label).primary} neater`;
+            } else {
+              displaySize = outcome.recommended_size;
+              cutGuidance = 'True to size for relaxed drape';
+            }
+          }
+        }
+
+        const parsedSize = displaySize ? splitSizeLabel(displaySize) : null;
+        const popularRank = POPULAR_BRAND_ORDER.indexOf(brand.name);
+
         return {
           brandName: brand.name,
           status: outcome.status,
-          recommendedSize: outcome.recommended_size,
-          note:
-            outcome.status === 'matched'
-              ? outcome.between_sizes_note
-                ? 'Between sizes'
-                : `${chosen.gender_context ?? resolvedDepartment} · ${passportCategory === 'Tops' ? 'Tops' : 'Bottoms'}`
-              : 'Outside chart range',
+          primarySize: parsedSize?.primary ?? null,
+          secondarySize: parsedSize?.secondary ?? null,
+          note: cutGuidance,
+          popularRank: popularRank === -1 ? 999 : popularRank,
         };
       })
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
-  }, [brands, charts, measurements, liveCandidateProfile, resolvedDepartment, passportCategory]);
+
+    return entries.sort((a, b) => {
+      if (a.popularRank !== b.popularRank) return a.popularRank - b.popularRank;
+      return a.brandName.localeCompare(b.brandName);
+    });
+  }, [
+    brands,
+    charts,
+    measurements,
+    liveCandidateProfile,
+    resolvedDepartment,
+    passportCategory,
+    passportCut,
+  ]);
+
+  const visibleBrandPassport = useMemo(() => {
+    const q = brandSearch.trim().toLowerCase();
+    if (q) {
+      return brandPassport.filter((entry) => entry.brandName.toLowerCase().includes(q));
+    }
+    return showAllBrands ? brandPassport : brandPassport.slice(0, 6);
+  }, [brandPassport, brandSearch, showAllBrands]);
 
   const handleResetScan = () => {
     stopCamera();
     setScanResult(null);
     setPhotos([]);
+    setHeightCm('');
+    setHeightFt('');
+    setHeightIn('');
+    setWeightKg('');
+    setWeightLbs('');
+    setAiEstimatedHeightCm(null);
+    setHeightEditedManually(false);
+    heightEditedManuallyRef.current = false;
+    lastEstimatedPhotoSigRef.current = '';
+    setHeightEstimateNote('');
+    setHeightEstimateConfidence(null);
+    setBrandSearch('');
+    setShowAllBrands(false);
+    setShowBrandSizesSection(false);
+    setShowMeasurementsEditor(false);
+    setPassportCut('regular');
     setStep(1);
     setApiError('');
     setStepError('');
@@ -840,6 +1137,7 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                 ? 'My Fit'
                 : `Friend (${resolvedDepartment})`),
     };
+    triggerHaptic('success');
     onSaveProfile(finalProfile, mode);
     onClose();
   };
@@ -849,18 +1147,6 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
   const parsedHeightNum = Number.parseFloat(heightCm);
   const imperialHeight = cmToFeetInches(parsedHeightNum);
   const primaryPhoto = photos[0] ?? null;
-
-  const buildOptions = [
-    { id: 'auto' as const, label: 'Auto', hint: 'Let AI estimate' },
-    { id: 'lean_slim' as const, label: 'Slim', hint: 'Narrow & lean frame' },
-    { id: 'athletic_taper' as const, label: 'Athletic', hint: 'Broader chest, trim waist' },
-    { id: 'balanced_average' as const, label: 'Regular', hint: 'Balanced proportions' },
-    {
-      id: departmentChoice === 'Women' ? ('curvy_full' as const) : ('broad_muscular' as const),
-      label: departmentChoice === 'Women' ? 'Curvy' : 'Broad',
-      hint: departmentChoice === 'Women' ? 'Fuller bust & hips' : 'Wider shoulders & torso',
-    },
-  ];
 
   return (
     <div
@@ -876,7 +1162,7 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
         aria-labelledby="ai-fit-scan-title"
         onClick={(e) => e.stopPropagation()}
         className={`my-auto flex max-h-[92vh] w-full flex-col overflow-hidden rounded-xl border border-[#23232c] bg-[#0e0e12] shadow-2xl ${
-          scanResult ? 'max-w-4xl' : 'max-w-xl'
+          scanResult ? 'max-w-3xl' : 'max-w-xl'
         }`}
       >
         {/* Clean Compact Header with Step Indicator */}
@@ -884,7 +1170,7 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
           <div className="flex items-center justify-between gap-4">
             <div>
               <p className="text-xs font-medium text-[#60a5fa]">
-                {scanResult ? 'Scan Complete' : `Step ${step} of 4 · ${STEP_LABELS[step]}`}
+                {scanResult ? 'Scan Complete' : `Step ${step} of 3 · ${STEP_LABELS[step]}`}
               </p>
               <h2
                 id="ai-fit-scan-title"
@@ -896,9 +1182,7 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                     ? 'Add a front-facing photo'
                     : step === 2
                       ? 'Your height & weight'
-                      : step === 3
-                        ? 'Build & fit preference'
-                        : 'Optional accuracy boost'}
+                      : 'How do you prefer clothes to fit?'}
               </h2>
             </div>
             <button
@@ -915,8 +1199,8 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
           </div>
 
           {!scanResult && (
-            <div className="mt-3 grid grid-cols-4 gap-1.5" aria-hidden="true">
-              {([1, 2, 3, 4] as WizardStep[]).map((s) => (
+            <div className="mt-3 grid grid-cols-3 gap-1.5" aria-hidden="true">
+              {([1, 2, 3] as WizardStep[]).map((s) => (
                 <div
                   key={s}
                   className={`h-1 rounded-full transition-colors ${
@@ -929,9 +1213,18 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="overflow-y-auto p-6">
+        <div className="relative overflow-y-auto p-6">
           {!scanResult ? (
-            <div className="space-y-5">
+            isAnalyzing ? (
+              <div className="aptum-panel-enter flex min-h-[340px] flex-col items-center justify-center rounded-xl border border-[#23232c] bg-[#121217] px-6 py-12">
+                <RadialScanPulse
+                  size="lg"
+                  label={analysisStages[analysisStageIdx]}
+                  sublabel="Locking body proportions and normalizing across 42+ official brand charts."
+                />
+              </div>
+            ) : (
+            <div className="aptum-panel-enter space-y-5">
               {/* STEP 1: PHOTO CAPTURE OR UPLOAD */}
               {step === 1 && (
                 <div className="space-y-4">
@@ -1090,10 +1383,14 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                             Uses your back camera by default. You can flip to front camera or turn on a 5s/10s self-timer.
                           </p>
                         )}
+                        <p className="mt-3 inline-flex items-center gap-1.5 text-[11px] font-medium text-[#93c5fd]">
+                          <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                          Photos are taken for fit profile extraction and are immediately deleted.
+                        </p>
                         <button
                           type="button"
                           onClick={() => void startCamera('environment')}
-                          className="mt-4 rounded-md bg-white px-4 py-2 text-xs font-semibold text-[#09090b] hover:bg-[#e4e4e7]"
+                          className="mt-3 rounded-md bg-white px-4 py-2 text-xs font-semibold text-[#09090b] hover:bg-[#e4e4e7]"
                         >
                           Open Camera
                         </button>
@@ -1118,7 +1415,11 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                         <p className="mt-1 max-w-xs text-xs leading-relaxed text-[#a1a1aa]">
                           Stand straight in everyday fitted clothes. A full-body shot works best.
                         </p>
-                        <span className="mt-4 rounded-md border border-[#23232c] bg-[#0e0e13] px-4 py-2 text-xs font-semibold text-[#f5f5f7]">
+                        <p className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-medium text-[#93c5fd]">
+                          <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                          Photos are taken for fit profile extraction and are immediately deleted.
+                        </p>
+                        <span className="mt-3 rounded-md border border-[#23232c] bg-[#0e0e13] px-4 py-2 text-xs font-semibold text-[#f5f5f7]">
                           Choose Photo
                         </span>
                       </label>
@@ -1229,7 +1530,7 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                       <div>
                         <p className="text-xs font-semibold text-[#f5f5f7]">Your height &amp; weight</p>
                         <p className="mt-0.5 text-xs text-[#a1a1aa]">
-                          Height sets the photo scale. Weight helps lock accuracy within ±2 cm.
+                          Height is estimated from your photo—edit if needed. Weight is optional.
                         </p>
                       </div>
                       <div className="inline-flex shrink-0 rounded-md border border-[#23232c] bg-[#121217] p-0.5 text-xs">
@@ -1258,11 +1559,49 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                       </div>
                     </div>
 
+                    {/* Live AI Height Estimation Status Banner */}
+                    {isEstimatingHeight ? (
+                      <div className="mt-3 flex items-center gap-2.5 rounded-lg border border-[#3b82f6]/35 bg-[#3b82f6]/10 px-3 py-2 text-xs text-[#93c5fd]">
+                        <RadialScanPulse size="sm" />
+                        <span>Checking your height…</span>
+                      </div>
+                    ) : aiEstimatedHeightCm !== null ? (
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#3b82f6]/30 bg-[#3b82f6]/8 px-3 py-2 text-xs">
+                        <span className="text-[#c7d9f8]">
+                          <Sparkles className="mr-1.5 inline h-3.5 w-3.5 text-[#60a5fa]" />
+                          Estimated{' '}
+                          <strong className="font-mono text-white">{aiEstimatedHeightCm} cm</strong>
+                          {heightEstimateConfidence === 'high' ? ' (reference matched)' : ''}
+                          {heightEstimateNote ? ` — ${heightEstimateNote}` : ' — edit below if needed.'}
+                        </span>
+                        {heightEditedManually && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHeightEditedManually(false);
+                              heightEditedManuallyRef.current = false;
+                              applyEstimatedHeightValue(aiEstimatedHeightCm);
+                            }}
+                            className="shrink-0 font-semibold text-[#60a5fa] underline underline-offset-2 hover:text-white"
+                          >
+                            Use AI estimate
+                          </button>
+                        )}
+                      </div>
+                    ) : heightEstimateNote ? (
+                      <div className="mt-3 rounded-lg border border-[#2a2a36] bg-[#14141b] px-3 py-2 text-xs text-[#c4c4cf]">
+                        {heightEstimateNote}
+                      </div>
+                    ) : null}
+
                     {unitSystem === 'metric' ? (
                       <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <label className="flex flex-col gap-1.5 text-xs font-semibold text-[#f5f5f7]">
                           <span>
-                            Height (cm) <span className="text-[#60a5fa]">*</span>
+                            Height (cm){' '}
+                            <span className="font-normal text-[#a1a1aa]">
+                              · {aiEstimatedHeightCm && !heightEditedManually ? 'AI estimate · edit if needed' : 'edit if needed'}
+                            </span>
                           </span>
                           <div className="relative">
                             <input
@@ -1271,8 +1610,12 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                               max={230}
                               step={1}
                               value={heightCm}
-                              onChange={(e) => setHeightCm(e.target.value)}
-                              placeholder="170"
+                              onChange={(e) => {
+                                setHeightEditedManually(true);
+                                heightEditedManuallyRef.current = true;
+                                setHeightCm(e.target.value);
+                              }}
+                              placeholder={isEstimatingHeight ? 'Estimating…' : 'Enter height'}
                               className="h-12 w-full rounded-lg border border-[#23232c] bg-[#121217] px-3.5 pr-16 font-mono text-base font-medium tabular-nums focus:border-[#3b82f6]/60 focus:outline-none"
                             />
                             {imperialHeight && (
@@ -1285,7 +1628,8 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
 
                         <label className="flex flex-col gap-1.5 text-xs font-semibold text-[#f5f5f7]">
                           <span>
-                            Weight (kg) <span className="font-normal text-[#a1a1aa]">· recommended</span>
+                            Weight (kg){' '}
+                            <span className="font-normal text-[#a1a1aa]">· optional</span>
                           </span>
                           <input
                             type="number"
@@ -1294,7 +1638,7 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                             step={0.5}
                             value={weightKg}
                             onChange={(e) => setWeightKg(e.target.value)}
-                            placeholder="e.g. 62"
+                            placeholder="Enter your weight"
                             className="h-12 w-full rounded-lg border border-[#23232c] bg-[#121217] px-3.5 font-mono text-base font-medium tabular-nums focus:border-[#3b82f6]/60 focus:outline-none"
                           />
                         </label>
@@ -1303,7 +1647,10 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                       <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <div className="flex flex-col gap-1.5 text-xs font-semibold text-[#f5f5f7]">
                           <span>
-                            Height (ft / in) <span className="text-[#60a5fa]">*</span>
+                            Height (ft / in){' '}
+                            <span className="font-normal text-[#a1a1aa]">
+                              · {aiEstimatedHeightCm && !heightEditedManually ? 'AI estimate · edit if needed' : 'edit if needed'}
+                            </span>
                           </span>
                           <div className="grid grid-cols-2 gap-2">
                             <div className="relative">
@@ -1314,7 +1661,12 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                                 max={7}
                                 step={1}
                                 value={heightFt}
-                                onChange={(e) => setHeightFt(e.target.value)}
+                                placeholder={isEstimatingHeight ? '…' : 'ft'}
+                                onChange={(e) => {
+                                  setHeightEditedManually(true);
+                                  heightEditedManuallyRef.current = true;
+                                  setHeightFt(e.target.value);
+                                }}
                                 className="h-12 w-full rounded-lg border border-[#23232c] bg-[#121217] px-3 pr-9 font-mono text-base font-medium tabular-nums focus:border-[#3b82f6]/60 focus:outline-none"
                               />
                               <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 font-mono text-xs text-[#a1a1aa]">
@@ -1329,7 +1681,12 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                                 max={11}
                                 step={1}
                                 value={heightIn}
-                                onChange={(e) => setHeightIn(e.target.value)}
+                                placeholder={isEstimatingHeight ? '…' : 'in'}
+                                onChange={(e) => {
+                                  setHeightEditedManually(true);
+                                  heightEditedManuallyRef.current = true;
+                                  setHeightIn(e.target.value);
+                                }}
                                 className="h-12 w-full rounded-lg border border-[#23232c] bg-[#121217] px-3 pr-9 font-mono text-base font-medium tabular-nums focus:border-[#3b82f6]/60 focus:outline-none"
                               />
                               <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 font-mono text-xs text-[#a1a1aa]">
@@ -1341,7 +1698,8 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
 
                         <label className="flex flex-col gap-1.5 text-xs font-semibold text-[#f5f5f7]">
                           <span>
-                            Weight (lbs) <span className="font-normal text-[#a1a1aa]">· recommended</span>
+                            Weight (lbs){' '}
+                            <span className="font-normal text-[#a1a1aa]">· optional</span>
                           </span>
                           <input
                             type="number"
@@ -1350,7 +1708,7 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                             step={1}
                             value={weightLbs}
                             onChange={(e) => setWeightLbs(e.target.value)}
-                            placeholder="e.g. 136"
+                            placeholder="Enter your weight"
                             className="h-12 w-full rounded-lg border border-[#23232c] bg-[#121217] px-3.5 font-mono text-base font-medium tabular-nums focus:border-[#3b82f6]/60 focus:outline-none"
                           />
                         </label>
@@ -1360,226 +1718,45 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                 </div>
               )}
 
-              {/* STEP 3: BODY BUILD & FIT PREFERENCE */}
+              {/* STEP 3: FIT PREFERENCE (Body build is analyzed automatically by AI) */}
               {step === 3 && (
-                <div className="space-y-6">
-                  <div>
-                    <p className="text-xs font-semibold text-[#f5f5f7]">1. Your body build</p>
-                    <p className="mt-0.5 text-xs text-[#a1a1aa]">
-                      Helps estimate torso depth accurately from a single photo.
-                    </p>
-                    <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      {buildOptions.map((opt) => {
-                        const isSelected =
-                          userBuild === opt.id ||
-                          (opt.id === 'broad_muscular' && userBuild === 'curvy_full') ||
-                          (opt.id === 'curvy_full' && userBuild === 'broad_muscular');
-                        return (
-                          <button
-                            key={opt.label}
-                            type="button"
-                            onClick={() => setUserBuild(opt.id)}
-                            className={`flex items-center justify-between rounded-lg border px-4 py-3 text-left transition-colors ${
-                              isSelected
-                                ? 'border-white bg-white text-[#09090b]'
-                                : 'border-[#23232c] bg-[#121217] text-[#f5f5f7] hover:border-[#60a5fa]'
-                            }`}
-                          >
-                            <span className="text-sm font-semibold">{opt.label}</span>
-                            <span
-                              className={`text-xs ${
-                                isSelected ? 'text-[#c9ccd6]' : 'text-[#a1a1aa]'
-                              }`}
-                            >
-                              {opt.hint}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
+                <div className="space-y-4">
+                  <div className="flex items-center gap-2 rounded-md border border-[#3b82f6]/25 bg-[#3b82f6]/8 px-3 py-2 text-xs text-[#a9c8f7]">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#60a5fa]" />
+                    <span>APTUM AI analyzes your body build and frame automatically from your photo.</span>
                   </div>
 
-                  <div className="border-t border-[#23232c] pt-5">
-                    <p className="text-xs font-semibold text-[#f5f5f7]">
-                      2. How do you prefer clothes to fit?
-                    </p>
-                    <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                      {(
-                        [
-                          { id: 'fitted', label: 'Fitted' },
-                          { id: 'regular', label: 'Regular' },
-                          { id: 'relaxed', label: 'Relaxed' },
-                          { id: 'oversized', label: 'Oversized' },
-                        ] as const
-                      ).map((pref) => (
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {FIT_PREFERENCE_OPTIONS.map((pref) => {
+                      const isSelected = preference === pref.id;
+                      return (
                         <button
                           key={pref.id}
                           type="button"
-                          onClick={() => setPreference(pref.id)}
-                          className={`rounded-lg border py-3 text-sm font-semibold transition-colors ${
-                            preference === pref.id
-                              ? 'border-[#3b82f6]/60 bg-[#3b82f6]/15 text-[#60a5fa]'
-                              : 'border-[#23232c] bg-[#121217] text-[#f5f5f7] hover:border-[#60a5fa]'
+                          onClick={() => {
+                            triggerHaptic('tap');
+                            setPreference(pref.id);
+                          }}
+                          className={`flex flex-col items-start rounded-lg border px-4 py-3.5 text-left transition-colors ${
+                            isSelected
+                              ? 'border-[#3b82f6]/70 bg-[#3b82f6]/15'
+                              : 'border-[#23232c] bg-[#121217] hover:border-[#60a5fa]/60'
                           }`}
                         >
-                          {pref.label}
+                          <span
+                            className={`text-sm font-semibold ${
+                              isSelected ? 'text-[#93c5fd]' : 'text-[#f5f5f7]'
+                            }`}
+                          >
+                            {pref.label}
+                          </span>
+                          <span className="mt-1 text-xs leading-relaxed text-[#a1a1aa]">
+                            {pref.description}
+                          </span>
                         </button>
-                      ))}
-                    </div>
+                      );
+                    })}
                   </div>
-                </div>
-              )}
-
-              {/* STEP 4: OPTIONAL ACCURACY BOOSTERS */}
-              {step === 4 && (
-                <div className="space-y-4">
-                  <p className="text-xs leading-relaxed text-[#a1a1aa]">
-                    Both fields below are completely optional. Filling even one locks waist and chest measurements closer to a tape measure—or click <strong className="text-[#f5f5f7]">Analyze My Fit</strong> right away.
-                  </p>
-
-                  <div className="rounded-lg border border-[#23232c] bg-[#121217] p-4">
-                    <label className="flex flex-col gap-1.5 text-xs font-semibold text-[#f5f5f7]">
-                      <span>Usual pants / jeans waist (optional)</span>
-                      <select
-                        aria-label="Usual pants or jeans waist in inches"
-                        value={trouserWaist}
-                        onChange={(e) => setTrouserWaist(e.target.value)}
-                        className="h-11 rounded-md border border-[#23232c] bg-[#0e0e13]/50 px-3 font-mono text-sm font-medium text-[#f5f5f7] focus:border-[#3b82f6]/60 focus:bg-[#121217] focus:outline-none"
-                      >
-                        <option value="">Skip</option>
-                        {TROUSER_WAIST_OPTIONS.map((w) => (
-                          <option key={w} value={String(w)}>
-                            W{w}&quot; (~{Math.round(w * 2.54 + (departmentChoice === 'Women' ? 0.5 : 1.4))} cm)
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-
-                  <div className="space-y-3 rounded-lg border border-[#23232c] bg-[#121217] p-4">
-                    <p className="text-xs font-semibold text-[#f5f5f7]">
-                      1 brand &amp; size you already wear (optional)
-                    </p>
-                    <div className="grid grid-cols-3 gap-2">
-                      <select
-                        aria-label="Known brand reference"
-                        value={knownBrand}
-                        onChange={(e) => {
-                          const nextBrand = e.target.value;
-                          setKnownBrand(nextBrand);
-                          const nextSizes =
-                            nextBrand && BRAND_CALIBRATION_SPECS[nextBrand]
-                              ? Object.keys(BRAND_CALIBRATION_SPECS[nextBrand])
-                              : [];
-                          if (!nextSizes.includes(knownSize)) {
-                            setKnownSize('');
-                          }
-                        }}
-                        className="col-span-2 h-11 rounded-md border border-[#23232c] bg-[#0e0e13]/50 px-3 text-sm text-[#f5f5f7] focus:border-[#3b82f6]/60 focus:bg-[#121217] focus:outline-none"
-                      >
-                        <option value="">Skip</option>
-                        {filteredBrandOptions.map((b) => (
-                          <option key={b} value={b}>
-                            {b}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        aria-label="Known brand size"
-                        value={knownSize}
-                        onChange={(e) => setKnownSize(e.target.value)}
-                        disabled={!knownBrand}
-                        className="h-11 rounded-md border border-[#23232c] bg-[#0e0e13]/50 px-3 font-mono text-sm text-[#f5f5f7] focus:border-[#3b82f6]/60 focus:bg-[#121217] focus:outline-none disabled:opacity-45"
-                      >
-                        <option value="">Size</option>
-                        {validBrandSizeOptions.map((s) => (
-                          <option key={s} value={s}>
-                            {s}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {knownBrand && knownSize && (
-                      <div className="space-y-3 border-t border-[#23232c] pt-3">
-                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                          {(
-                            [
-                              { id: 'top' as const, label: 'Top / Tee' },
-                              { id: 'bottom' as const, label: 'Pants / Shorts' },
-                              ...(departmentChoice === 'Men'
-                                ? []
-                                : [{ id: 'dress' as const, label: 'Dress' }]),
-                            ] as const
-                          ).map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => setKnownGarmentType(opt.id)}
-                              className={`rounded-md border py-2 text-xs font-semibold transition-colors ${
-                                knownGarmentType === opt.id
-                                  ? 'border-white bg-white text-[#09090b]'
-                                  : 'border-[#23232c] bg-[#121217] text-[#a1a1aa] hover:border-[#60a5fa]'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-2">
-                          {(
-                            [
-                              { id: 'slim' as const, label: 'Slim cut' },
-                              { id: 'regular' as const, label: 'Regular cut' },
-                              { id: 'relaxed_oversized' as const, label: 'Relaxed cut' },
-                            ] as const
-                          ).map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => setKnownGarmentCut(opt.id)}
-                              className={`rounded-md border py-2 text-xs font-semibold transition-colors ${
-                                knownGarmentCut === opt.id
-                                  ? 'border-white bg-white text-[#09090b]'
-                                  : 'border-[#23232c] bg-[#121217] text-[#a1a1aa] hover:border-[#60a5fa]'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-2">
-                          {(
-                            [
-                              { id: 'too_tight' as const, label: 'Feels tight' },
-                              { id: 'perfect' as const, label: 'Fits great' },
-                              { id: 'too_loose' as const, label: 'Feels loose' },
-                            ] as const
-                          ).map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => setKnownFitFeel(opt.id)}
-                              className={`rounded-md border py-2 text-xs font-semibold transition-colors ${
-                                knownFitFeel === opt.id
-                                  ? 'border-[#3b82f6]/60 bg-[#3b82f6]/15 text-[#60a5fa]'
-                                  : 'border-[#23232c] bg-[#121217] text-[#a1a1aa] hover:border-[#60a5fa]'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <p className="flex items-center gap-2 text-xs text-[#a1a1aa]">
-                    <ShieldCheck className="h-4 w-4 shrink-0 text-[#60a5fa]" />
-                    <span>Your photo is analyzed once in memory and never stored.</span>
-                  </p>
                 </div>
               )}
 
@@ -1618,7 +1795,7 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                   </span>
                 )}
 
-                {step < 4 ? (
+                {step < 3 ? (
                   <button
                     type="button"
                     onClick={handleNextStep}
@@ -1637,7 +1814,7 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                   >
                     {isAnalyzing ? (
                       <>
-                        <Loader2 className="h-4 w-4 animate-spin text-[#60a5fa]" />
+                        <RadialScanPulse size="sm" />
                         <span>{analysisStages[analysisStageIdx]}</span>
                       </>
                     ) : (
@@ -1650,6 +1827,7 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                 )}
               </div>
             </div>
+            )
           ) : !scanResult.photo_usable ? (
             /* Honest Abstention */
             <div className="rounded-lg border border-[#f59e0b]/30 bg-[#f59e0b]/10 p-6 text-center">
@@ -1670,25 +1848,29 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
               </button>
             </div>
           ) : (
-            /* RESULTS VIEW */
+            /* RESULTS VIEW — Minimalistic, Calm, Cut-Aware */
             <div className="space-y-5">
-              {/* Calm Confidence Banner */}
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#3b82f6]/35 bg-[#3b82f6]/15 px-4 py-3 text-xs">
-                <div className="flex items-start gap-2.5">
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#60a5fa]" />
+              {/* Compact Confidence Summary Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#23232c] bg-[#121217] px-4 py-3 text-xs">
+                <div className="flex items-center gap-2.5">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-[#60a5fa]" />
                   <div>
-                    <span className="font-bold text-[#f5f5f7]">
-                      {scanResult.photos_analyzed} photo{scanResult.photos_analyzed > 1 ? 's' : ''} analyzed ·{' '}
-                      <span className="capitalize text-[#60a5fa]">{scanResult.confidence_level} confidence</span>{' '}
+                    <span className="font-semibold text-[#f5f5f7]">
+                      {scanResult.detected_build || 'Body profile locked'}
+                    </span>
+                    <span className="mx-1.5 text-[#52525b]">·</span>
+                    <span className="capitalize text-[#60a5fa]">
+                      {scanResult.confidence_level} confidence
+                    </span>
+                    <span className="ml-1.5 text-[#8f94a3]">
                       (±{scanResult.uncertainty_cm.toFixed(1)} cm)
                     </span>
-                    <p className="mt-0.5 text-[#a1a1aa]">{scanResult.calibration_notes}</p>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={handleResetScan}
-                  className="inline-flex shrink-0 items-center gap-1 font-semibold text-[#60a5fa] underline underline-offset-4 hover:text-[#f5f5f7]"
+                  className="inline-flex shrink-0 items-center gap-1.5 font-medium text-[#a1a1aa] transition-colors hover:text-[#f5f5f7]"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   <span>New scan</span>
@@ -1705,85 +1887,21 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-                {/* Left: Editable Measurements + Tape Guide + Optional Side Photo Refine */}
-                <div className="space-y-4 rounded-lg border border-[#23232c] bg-[#121217] p-5 lg:col-span-5">
-                  {scanResult.estimated_height_cm > 0 && (
-                    <div className="flex items-center justify-between gap-2 rounded-md border border-[#3b82f6]/35 bg-[#3b82f6]/10 px-3 py-2 text-xs">
-                      <div>
-                        <span className="font-semibold text-white">AI Estimated Height: </span>
-                        <span className="font-mono text-[#60a5fa]">{scanResult.estimated_height_cm} cm</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setHeightCm(String(scanResult.estimated_height_cm));
-                          setApiError('Applied AI estimated height successfully.');
-                        }}
-                        className="rounded bg-[#3b82f6]/20 px-2.5 py-1 text-[11px] font-semibold text-[#60a5fa] hover:bg-[#3b82f6]/30"
-                      >
-                        Use height
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-display text-base font-bold text-[#f5f5f7]">
-                      Estimated Measurements
-                    </h3>
-                    <span className="text-[11px] font-medium text-[#a1a1aa]">Editable</span>
+              {/* 1. Prominent Boxed Measurements Card (with Inline Edit) */}
+              <div className="rounded-xl border border-[#2a2a36] bg-[#121217] p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#60a5fa]">
+                      Your Measurements{hasManualEdits ? ' · Edited' : ''}
+                    </p>
+                    <p className="mt-0.5 text-xs text-[#8f94a3]">
+                      Height <strong className="font-mono text-[#e4e4e7] tabular-nums">{scanResult.estimated_height_cm} cm</strong>
+                      {' · '}Shoulder <strong className="font-mono text-[#e4e4e7] tabular-nums">{scanResult.shoulder_width_cm} cm</strong>
+                      {' · '}Ideal flat top <strong className="font-mono text-[#60a5fa] tabular-nums">{scanResult.recommended_flat_width_cm} cm</strong>
+                    </p>
                   </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <label className="flex flex-col gap-1 text-xs font-semibold text-[#f5f5f7]">
-                      <span>{resolvedDepartment === 'Men' ? 'Chest (cm)' : 'Bust / Chest (cm)'}</span>
-                      <input
-                        type="number"
-                        step={0.5}
-                        value={editChest}
-                        onChange={(e) => setEditChest(e.target.value)}
-                        className="h-10 rounded-md border border-[#23232c] bg-[#0e0e13] px-3 font-mono text-sm font-medium text-white tabular-nums focus:border-[#60a5fa] focus:outline-none"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1 text-xs font-semibold text-[#f5f5f7]">
-                      <span>Waist (cm)</span>
-                      <input
-                        type="number"
-                        step={0.5}
-                        value={editWaist}
-                        onChange={(e) => setEditWaist(e.target.value)}
-                        className="h-10 rounded-md border border-[#23232c] bg-[#0e0e13] px-3 font-mono text-sm font-medium text-white tabular-nums focus:border-[#60a5fa] focus:outline-none"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1 text-xs font-semibold text-[#f5f5f7]">
-                      <span>Hips (cm)</span>
-                      <input
-                        type="number"
-                        step={0.5}
-                        value={editHips}
-                        onChange={(e) => setEditHips(e.target.value)}
-                        className="h-10 rounded-md border border-[#23232c] bg-[#0e0e13] px-3 font-mono text-sm font-medium text-white tabular-nums focus:border-[#60a5fa] focus:outline-none"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1 text-xs font-semibold text-[#f5f5f7]">
-                      <span>Inseam (cm)</span>
-                      <input
-                        type="number"
-                        step={0.5}
-                        value={editInseam}
-                        onChange={(e) => setEditInseam(e.target.value)}
-                        className="h-10 rounded-md border border-[#23232c] bg-[#0e0e13] px-3 font-mono text-sm font-medium text-white tabular-nums focus:border-[#60a5fa] focus:outline-none"
-                      />
-                    </label>
-                  </div>
-
-                  <p className="text-[11px] leading-relaxed text-[#a1a1aa]">
-                    <strong className="text-[#f5f5f7]">Tape landmarks:</strong> Chest at fullest point · Waist above navel · Hips at fullest seat.
-                  </p>
-
-                  {hasManualEdits && (
-                    <div className="flex items-center justify-between gap-2 rounded-md border border-[#3b82f6]/35 bg-[#3b82f6]/15 px-3 py-2 text-[11px] text-[#60a5fa]">
-                      <span className="font-semibold">Sizes updated to your edits.</span>
+                  <div className="flex items-center gap-2">
+                    {hasManualEdits && (
                       <button
                         type="button"
                         onClick={() => {
@@ -1792,75 +1910,233 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                           setEditHips(String(scanResult.hips_cm));
                           setEditInseam(String(scanResult.inseam_cm));
                         }}
-                        className="shrink-0 font-semibold underline underline-offset-2 hover:text-[#f5f5f7]"
+                        className="text-xs font-medium text-[#a1a1aa] underline underline-offset-2 hover:text-white"
                       >
                         Reset
                       </button>
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between gap-4 border-t border-[#23232c] pt-3 text-xs text-[#a1a1aa]">
-                    <span>
-                      Shoulder <strong className="font-mono text-[#f5f5f7] tabular-nums">{scanResult.shoulder_width_cm} cm</strong>
-                    </span>
-                    <span>
-                      Ideal flat top <strong className="font-mono text-[#60a5fa] tabular-nums">{scanResult.recommended_flat_width_cm} cm</strong>
-                    </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowMeasurementsEditor((prev) => !prev)}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#2a2a36] bg-[#0e0e13] px-3 py-1.5 text-xs font-semibold text-[#60a5fa] transition-colors hover:border-[#60a5fa] hover:text-white"
+                    >
+                      <span>{showMeasurementsEditor ? 'Done' : 'Edit'}</span>
+                    </button>
                   </div>
-
-                  <div className="border-t border-[#23232c] pt-3 text-xs">
-                    <p className="font-semibold text-[#f5f5f7]">
-                      {scanResult.detected_build || 'Frame summary'}
-                    </p>
-                    <p className="mt-1 leading-relaxed text-[#a1a1aa]">{scanResult.frame_summary}</p>
-                  </div>
-
-                  {photos.length < 3 && (
-                    <div className="border-t border-[#23232c] pt-3">
-                      <input
-                        ref={extraPhotoInputRef}
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        className="sr-only"
-                        onChange={(e) => {
-                          void handleAddPhotoFile(e.target.files?.[0] ?? null, true);
-                          e.target.value = '';
-                        }}
-                      />
-                      <button
-                        type="button"
-                        disabled={isAnalyzing}
-                        onClick={() => extraPhotoInputRef.current?.click()}
-                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-[#23232c] bg-[#0e0e13] px-3.5 py-2 text-xs font-semibold text-[#f5f5f7] transition-colors hover:border-[#60a5fa] disabled:opacity-50"
-                      >
-                        {isAnalyzing ? (
-                          <>
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            <span>Refining with side photo…</span>
-                          </>
-                        ) : (
-                          <>
-                            <Plus className="h-3.5 w-3.5 text-[#60a5fa]" />
-                            <span>Add {photos.length === 1 ? 'side photo' : '3rd photo'} for tighter accuracy</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  )}
                 </div>
 
-                {/* Right: Brand Size Passport + Save Prompt */}
-                <div className="flex flex-col justify-between rounded-lg border border-[#23232c] bg-[#121217] p-5 text-[#f5f5f7] lg:col-span-7">
-                  <div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="text-xs font-medium text-[#60a5fa]">Brand Size Passport</p>
-                        <h3 className="mt-0.5 font-display text-xl font-medium text-[#f5f5f7]">
-                          Your sizes across {brandPassport.length} brands
-                        </h3>
+                {!showMeasurementsEditor ? (
+                  <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    {(
+                      [
+                        {
+                          label: resolvedDepartment === 'Men' ? 'Chest' : 'Bust / Chest',
+                          value: editChest || String(scanResult.chest_cm),
+                        },
+                        {
+                          label: 'Waist',
+                          value: editWaist || String(scanResult.waist_cm),
+                        },
+                        {
+                          label: 'Hips',
+                          value: editHips || String(scanResult.hips_cm),
+                        },
+                        {
+                          label: 'Inseam',
+                          value: editInseam || String(scanResult.inseam_cm),
+                        },
+                      ] as const
+                    ).map((metric) => (
+                      <div
+                        key={metric.label}
+                        className="rounded-lg border border-[#2a2a36] bg-[#0b0b0f] px-3.5 py-3"
+                      >
+                        <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#8f94a3]">
+                          {metric.label}
+                        </p>
+                        <p className="mt-1 font-mono text-xl font-bold tracking-tight text-white tabular-nums">
+                          {metric.value}
+                          <span className="ml-1 text-xs font-medium text-[#8f94a3]">cm</span>
+                        </p>
                       </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="mt-4 space-y-3">
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                      <label className="flex flex-col gap-1.5 rounded-lg border border-[#2a2a36] bg-[#0b0b0f] p-3 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#8f94a3]">
+                        <span>{resolvedDepartment === 'Men' ? 'Chest (cm)' : 'Bust (cm)'}</span>
+                        <input
+                          type="number"
+                          step={0.5}
+                          value={editChest}
+                          onChange={(e) => setEditChest(e.target.value)}
+                          className="h-10 rounded-md border border-[#23232c] bg-[#121217] px-2.5 font-mono text-base font-bold text-white tabular-nums focus:border-[#60a5fa] focus:outline-none"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1.5 rounded-lg border border-[#2a2a36] bg-[#0b0b0f] p-3 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#8f94a3]">
+                        <span>Waist (cm)</span>
+                        <input
+                          type="number"
+                          step={0.5}
+                          value={editWaist}
+                          onChange={(e) => setEditWaist(e.target.value)}
+                          className="h-10 rounded-md border border-[#23232c] bg-[#121217] px-2.5 font-mono text-base font-bold text-white tabular-nums focus:border-[#60a5fa] focus:outline-none"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1.5 rounded-lg border border-[#2a2a36] bg-[#0b0b0f] p-3 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#8f94a3]">
+                        <span>Hips (cm)</span>
+                        <input
+                          type="number"
+                          step={0.5}
+                          value={editHips}
+                          onChange={(e) => setEditHips(e.target.value)}
+                          className="h-10 rounded-md border border-[#23232c] bg-[#121217] px-2.5 font-mono text-base font-bold text-white tabular-nums focus:border-[#60a5fa] focus:outline-none"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1.5 rounded-lg border border-[#2a2a36] bg-[#0b0b0f] p-3 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#8f94a3]">
+                        <span>Inseam (cm)</span>
+                        <input
+                          type="number"
+                          step={0.5}
+                          value={editInseam}
+                          onChange={(e) => setEditInseam(e.target.value)}
+                          className="h-10 rounded-md border border-[#23232c] bg-[#121217] px-2.5 font-mono text-base font-bold text-white tabular-nums focus:border-[#60a5fa] focus:outline-none"
+                        />
+                      </label>
+                    </div>
+
+                    {photos.length < 3 && (
+                      <div>
+                        <input
+                          ref={extraPhotoInputRef}
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          className="sr-only"
+                          onChange={(e) => {
+                            void handleAddPhotoFile(e.target.files?.[0] ?? null, true);
+                            e.target.value = '';
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={isAnalyzing}
+                          onClick={() => extraPhotoInputRef.current?.click()}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-[#23232c] bg-[#0e0e13] px-3.5 py-2 text-xs font-semibold text-[#f5f5f7] transition-colors hover:border-[#60a5fa] disabled:opacity-50"
+                        >
+                          {isAnalyzing ? (
+                            <>
+                              <RadialScanPulse size="sm" />
+                              <span>Refining with side photo…</span>
+                            </>
+                          ) : (
+                            <>
+                              <Plus className="h-3.5 w-3.5 text-[#60a5fa]" />
+                              <span>
+                                Add {photos.length === 1 ? 'side photo' : '3rd photo'} for tighter accuracy
+                              </span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 2. AI Body-Frame Style Guide: What Looks Best on Your Frame */}
+              {resolvedStyleAdvice && liveCandidateProfile && (
+                <div className="rounded-xl border border-[#23232c] bg-[#121217] p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="h-4 w-4 text-[#60a5fa]" />
+                      <h3 className="font-display text-lg font-medium tracking-[-0.01em] text-[#f5f5f7]">
+                        What looks best on your frame
+                      </h3>
+                    </div>
+                    <span className="text-[11px] text-[#8f94a3]">
+                      Filter by &ldquo;Best fitting styles&rdquo; in the catalog
+                    </span>
+                  </div>
+
+                  <div className="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {(
+                      (resolvedDepartment === 'Men'
+                        ? (['Tops', 'Bottoms', 'Jackets'] as const)
+                        : (['Tops', 'Bottoms', 'Jackets', 'Dresses'] as const)
+                      ).map((group) => getCategoryStyleGuidance(group, liveCandidateProfile))
+                    ).map((guide) => (
+                      <div
+                        key={guide.group}
+                        className="rounded-lg border border-[#23232c] bg-[#0e0e13] p-4"
+                      >
+                        <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#8f94a3]">
+                          Best for {guide.group}
+                        </p>
+                        <p className="mt-1.5 text-sm font-semibold text-[#f5f5f7]">
+                          {guide.recommendedTypes.join(' · ')}
+                        </p>
+                        <p className="mt-1.5 text-xs leading-relaxed text-[#a1a1aa]">
+                          {guide.group === 'Tops'
+                            ? resolvedStyleAdvice.top_advice
+                            : guide.group === 'Bottoms'
+                              ? resolvedStyleAdvice.bottom_advice
+                              : guide.summary}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* 2b. Pro AI Stylist & Outfit Elevation Blueprint */}
+              {liveCandidateProfile && (
+                <StyleElevationCard
+                  profile={liveCandidateProfile}
+                  compact
+                  onShopPiece={
+                    onShopCatalogPiece
+                      ? (query) => {
+                          handleConfirmSave('session_only');
+                          onShopCatalogPiece(query);
+                        }
+                      : undefined
+                  }
+                />
+              )}
+
+              {/* 2. Collapsible Brand Size Guide (Closed by default for calm results) */}
+              <div className="overflow-hidden rounded-xl border border-[#23232c] bg-[#121217] text-[#f5f5f7]">
+                <button
+                  type="button"
+                  onClick={() => setShowBrandSizesSection((prev) => !prev)}
+                  aria-expanded={showBrandSizesSection}
+                  className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left transition-colors hover:bg-[#17171f]"
+                >
+                  <div>
+                    <h3 className="font-display text-base font-medium tracking-[-0.01em] text-[#f5f5f7]">
+                      Your brand sizes
+                    </h3>
+                    <p className="mt-0.5 text-xs text-[#9ca3af]">
+                      Check your recommended size across {brandPassport.length} brands.
+                    </p>
+                  </div>
+                  <ChevronDown
+                    className={`h-4 w-4 shrink-0 text-[#9ca3af] transition-transform duration-200 ${
+                      showBrandSizesSection ? 'rotate-180 text-white' : ''
+                    }`}
+                  />
+                </button>
+
+                {showBrandSizesSection && (
+                  <div className="border-t border-[#23232c] p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs text-[#a1a1aa]">
+                        Pick a garment cut below—sizes inside each brand adjust automatically.
+                      </p>
+
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <div className="inline-flex rounded border border-[#23232c] bg-[#0e0e13] p-0.5 text-[11px]">
+                        <div className="inline-flex rounded-md border border-[#23232c] bg-[#0e0e13] p-0.5 text-[11px]">
                           {(
                             [
                               { id: 'Tops' as const, label: 'Tops' },
@@ -1881,7 +2157,8 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                             </button>
                           ))}
                         </div>
-                        <div className="inline-flex rounded border border-[#23232c] bg-[#0e0e13] p-0.5 text-[11px]">
+
+                        <div className="inline-flex rounded-md border border-[#23232c] bg-[#0e0e13] p-0.5 text-[11px]">
                           {(['Men', 'Women', 'Unisex'] as const).map((dept) => (
                             <button
                               key={dept}
@@ -1900,111 +2177,193 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                       </div>
                     </div>
 
-                    <div className="mt-4 grid grid-cols-2 gap-2">
-                      {brandPassport.map((entry) => (
-                        <div
-                          key={entry.brandName}
-                          className="flex items-center justify-between gap-2 rounded-md border border-[#23232c] bg-[#0e0e13] px-3.5 py-2.5"
-                        >
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-semibold text-[#f5f5f7]">
-                              {entry.brandName}
-                            </p>
-                            <p className="truncate text-[10px] text-[#8d92a0]">{entry.note}</p>
-                          </div>
-                          {entry.status === 'matched' && entry.recommendedSize ? (
-                            <span className="shrink-0 font-mono text-sm font-bold text-[#60a5fa] tabular-nums">
-                              {entry.recommendedSize}
-                            </span>
-                          ) : (
-                            <span className="shrink-0 font-mono text-xs text-[#6e7380]">—</span>
-                          )}
-                        </div>
-                      ))}
+                    {/* Garment Cut Switcher */}
+                    <div className="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="grid grid-cols-3 rounded-lg border border-[#23232c] bg-[#0e0e13] p-1 text-xs">
+                        {(
+                          [
+                            { id: 'slim' as const, label: 'Slim cut' },
+                            { id: 'regular' as const, label: 'Regular cut' },
+                            { id: 'oversized' as const, label: 'Oversized cut' },
+                          ] as const
+                        ).map((cutOpt) => (
+                          <button
+                            key={cutOpt.id}
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic('tap');
+                              setPassportCut(cutOpt.id);
+                            }}
+                            className={`rounded-md px-3 py-1.5 font-semibold transition-colors ${
+                              passportCut === cutOpt.id
+                                ? 'bg-[#3b82f6]/20 text-[#93c5fd]'
+                                : 'text-[#9ea2ae] hover:text-[#f5f5f7]'
+                            }`}
+                          >
+                            {cutOpt.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="relative sm:w-56">
+                        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#71717a]" />
+                        <input
+                          type="text"
+                          value={brandSearch}
+                          onChange={(e) => setBrandSearch(e.target.value)}
+                          placeholder="Find a brand…"
+                          aria-label="Filter brands"
+                          className="h-9 w-full rounded-lg border border-[#23232c] bg-[#0e0e13] pl-8 pr-3 text-xs text-[#f5f5f7] placeholder:text-[#71717a] focus:border-[#60a5fa] focus:outline-none"
+                        />
+                      </div>
                     </div>
-                  </div>
 
-                  {/* Clean Save Controls */}
-                  <div className="mt-5 border-t border-[#23232c] pt-4">
-                    <p className="text-xs font-semibold text-[#f5f5f7]">
-                      Save this profile on your device?
-                    </p>
+                    <div className="mt-4 divide-y divide-[#23232c] overflow-hidden rounded-lg border border-[#23232c] bg-[#0e0e13]">
+                      {visibleBrandPassport.length > 0 ? (
+                        visibleBrandPassport.map((entry) => (
+                          <div
+                            key={entry.brandName}
+                            className="flex items-center justify-between gap-4 px-4 py-3"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-sm font-medium text-[#f5f5f7]">{entry.brandName}</p>
+                              <p className="mt-0.5 text-xs text-[#8f94a3]">{entry.note}</p>
+                            </div>
 
-                    {saveChoice === 'ask' ? (
-                      <div className="mt-3 flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (activeProfile) {
-                              setProfileName(activeProfile.name || 'My Fit');
-                              setSaveChoice('update_active');
-                            } else {
-                              setProfileName('My Fit');
-                              setSaveChoice('save_new');
-                            }
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-md bg-white px-4 py-2 text-xs font-semibold text-[#09090b] transition-colors hover:bg-[#e4e4e7]"
-                        >
-                          <BookmarkCheck className="h-3.5 w-3.5" />
-                          <span>
-                            {activeProfile
-                              ? `Update "${activeProfile.name || 'My Fit'}"`
-                              : 'Save My Fit Profile'}
-                          </span>
-                        </button>
+                            {entry.status === 'matched' && entry.primarySize ? (
+                              <div className="shrink-0 text-right">
+                                <span className="font-mono text-base font-bold text-[#60a5fa] tabular-nums">
+                                  {entry.primarySize}
+                                </span>
+                                {entry.secondarySize && (
+                                  <span className="block font-mono text-[11px] text-[#8f94a3] tabular-nums">
+                                    {entry.secondarySize}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="shrink-0 font-mono text-xs text-[#6e7380]">—</span>
+                            )}
+                          </div>
+                        ))
+                      ) : (
+                        <div className="px-4 py-6 text-center text-xs text-[#8f94a3]">
+                          No brands match &ldquo;{brandSearch.trim()}&rdquo;.
+                        </div>
+                      )}
+                    </div>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setProfileName('');
-                            setSaveChoice('save_new');
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-[#23232c] bg-[#16161d] px-3.5 py-2 text-xs font-medium text-[#f5f5f7] transition-colors hover:border-[#60a5fa]"
-                        >
-                          <UserPlus className="h-3.5 w-3.5 text-[#60a5fa]" />
-                          <span>Save for friend / family</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleConfirmSave('session_only')}
-                          className="px-2 py-1.5 text-xs font-medium text-[#a1a1aa] underline underline-offset-4 hover:text-white"
-                        >
-                          Use once without saving
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="mt-3 flex flex-wrap items-end gap-2.5">
-                        <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-[11px] font-medium text-[#a1a1aa]">
-                          <span>Profile name</span>
-                          <input
-                            type="text"
-                            maxLength={40}
-                            autoFocus
-                            value={profileName}
-                            onChange={(e) => setProfileName(e.target.value)}
-                            placeholder={saveChoice === 'save_new' ? 'e.g. Sarah, Marcus' : 'My Fit'}
-                            className="h-9 rounded-lg border border-[#23232c] bg-[#0e0e13] px-3 text-xs text-white placeholder:text-[#71717a] focus:border-[#60a5fa] focus:outline-none"
-                          />
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => handleConfirmSave(saveChoice)}
-                          className="rounded-md bg-white px-4 py-2 text-xs font-semibold text-[#09090b] transition-colors hover:bg-[#e4e4e7]"
-                        >
-                          Save &amp; Continue
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSaveChoice('ask')}
-                          className="rounded-full border border-[#23232c] px-3.5 py-2 text-xs text-[#a1a1aa] hover:border-[#60a5fa] hover:text-white"
-                        >
-                          Back
-                        </button>
-                      </div>
+                    {!brandSearch.trim() && brandPassport.length > 6 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllBrands((prev) => !prev)}
+                        className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#23232c] bg-[#0e0e13] py-2.5 text-xs font-semibold text-[#d4d4d8] transition-colors hover:border-[#60a5fa] hover:text-white"
+                      >
+                        <span>
+                          {showAllBrands
+                            ? 'Show top 6 brands'
+                            : `View all ${brandPassport.length} brands`}
+                        </span>
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 transition-transform ${
+                            showAllBrands ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
                     )}
                   </div>
-                </div>
+                )}
+              </div>
+
+              {/* 4. Clean Save Controls */}
+              <div className="rounded-xl border border-[#23232c] bg-[#121217] p-5">
+                <p className="text-xs font-semibold text-[#f5f5f7]">
+                  Save this profile on your device?
+                </p>
+
+                {saveChoice === 'ask' ? (
+                  <div className="mt-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (activeProfile) {
+                            setProfileName(activeProfile.name || 'My Fit');
+                            setSaveChoice('update_active');
+                          } else {
+                            setProfileName('My Fit');
+                            setSaveChoice('save_new');
+                          }
+                        }}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-white px-4 py-2.5 text-xs font-semibold text-[#09090b] transition-colors hover:bg-[#e4e4e7] sm:flex-none"
+                      >
+                        <BookmarkCheck className="h-3.5 w-3.5" />
+                        <span>
+                          {activeProfile
+                            ? `Update "${activeProfile.name || 'My Fit'}"`
+                            : 'Save My Fit Profile'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileName('');
+                          setSaveChoice('save_new');
+                        }}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#23232c] bg-[#16161d] px-4 py-2.5 text-xs font-medium text-[#f5f5f7] transition-colors hover:border-[#60a5fa] sm:flex-none"
+                      >
+                        <UserPlus className="h-3.5 w-3.5 text-[#60a5fa]" />
+                        <span>Save for friend / family</span>
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmSave('session_only')}
+                      className="flex w-full items-center justify-between gap-3 rounded-lg border border-[#3b82f6]/40 bg-[#3b82f6]/10 px-4 py-3 text-left transition-colors hover:border-[#60a5fa] hover:bg-[#3b82f6]/15"
+                    >
+                      <div>
+                        <span className="block text-sm font-semibold text-white">
+                          Continue to catalog
+                        </span>
+                        <span className="block text-[11px] text-[#93c5fd]">
+                          Use this scan once without saving to your device
+                        </span>
+                      </div>
+                      <ArrowRight className="h-4 w-4 shrink-0 text-[#60a5fa]" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mt-3 flex flex-wrap items-end gap-2.5">
+                    <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-[11px] font-medium text-[#a1a1aa]">
+                      <span>Profile name</span>
+                      <input
+                        type="text"
+                        maxLength={40}
+                        autoFocus
+                        value={profileName}
+                        onChange={(e) => setProfileName(e.target.value)}
+                        placeholder={saveChoice === 'save_new' ? 'e.g. Sarah, Marcus' : 'My Fit'}
+                        className="h-9 rounded-lg border border-[#23232c] bg-[#0e0e13] px-3 text-xs text-white placeholder:text-[#71717a] focus:border-[#60a5fa] focus:outline-none"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmSave(saveChoice)}
+                      className="rounded-md bg-white px-4 py-2 text-xs font-semibold text-[#09090b] transition-colors hover:bg-[#e4e4e7]"
+                    >
+                      Save &amp; Continue
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSaveChoice('ask')}
+                      className="rounded-full border border-[#23232c] px-3.5 py-2 text-xs text-[#a1a1aa] hover:border-[#60a5fa] hover:text-white"
+                    >
+                      Back
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}

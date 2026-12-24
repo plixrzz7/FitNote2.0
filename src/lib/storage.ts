@@ -1,5 +1,5 @@
 import { createFounderSeedDataset } from '../data/fitnoteSeedDataset';
-import type { FitNoteDataset, FitProfile } from '../types/fitnote';
+import type { FitNoteDataset, FitOutcomeLedgerEntry, FitProfile } from '../types/fitnote';
 
 const DATASET_KEY = 'aptum_v7_unbranded_studio_779';
 const PREV_DATASET_KEYS = [
@@ -20,6 +20,8 @@ const PREV_ACTIVE_PROFILE_ID_KEY = 'onefit_v4_active_profile_id';
 const PROFILES_KEY = 'aptum_v1_profiles';
 const ACTIVE_PROFILE_ID_KEY = 'aptum_v1_active_profile_id';
 const SAVED_KEY = 'fitnote_v3_saved_ids';
+const FIT_FEEDBACK_LEDGER_KEY = 'aptum_v1_fit_feedback_ledger';
+const MAX_LEDGER_ENTRIES = 500;
 
 export function loadDataset(): FitNoteDataset {
   try {
@@ -183,6 +185,73 @@ export function saveSavedIds(ids: string[]): void {
   }
 }
 
+export function loadFitFeedbackLedger(): FitOutcomeLedgerEntry[] {
+  try {
+    const raw = localStorage.getItem(FIT_FEEDBACK_LEDGER_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is FitOutcomeLedgerEntry =>
+        Boolean(
+          item &&
+            typeof item === 'object' &&
+            typeof item.entry_id === 'string' &&
+            typeof item.brand === 'string' &&
+            typeof item.sku_id === 'string' &&
+            typeof item.fit_outcome === 'string'
+        )
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveFitFeedbackLedger(entries: FitOutcomeLedgerEntry[]): void {
+  try {
+    localStorage.setItem(
+      FIT_FEEDBACK_LEDGER_KEY,
+      JSON.stringify(entries.slice(0, MAX_LEDGER_ENTRIES))
+    );
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+export function appendFitFeedbackLedgerEntry(
+  entry: Omit<FitOutcomeLedgerEntry, 'entry_id' | 'recorded_at'>
+): FitOutcomeLedgerEntry[] {
+  const fullEntry: FitOutcomeLedgerEntry = {
+    entry_id: `fl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    // Explicitly persist anonymized cm vector only — never store names, emails, or photos
+    measurement_lock: {
+      chest_cm: entry.measurement_lock.chest_cm,
+      waist_cm: entry.measurement_lock.waist_cm,
+      hips_cm: entry.measurement_lock.hips_cm,
+      inseam_cm: entry.measurement_lock.inseam_cm,
+      height_cm: entry.measurement_lock.height_cm,
+    },
+    brand: entry.brand,
+    sku_id: entry.sku_id,
+    category: entry.category,
+    size_selected: entry.size_selected,
+    fit_outcome: entry.fit_outcome,
+    recorded_at: new Date().toISOString(),
+  };
+  const existing = loadFitFeedbackLedger();
+  const next = [fullEntry, ...existing].slice(0, MAX_LEDGER_ENTRIES);
+  saveFitFeedbackLedger(next);
+  return next;
+}
+
+export function clearFitFeedbackLedger(): void {
+  try {
+    localStorage.removeItem(FIT_FEEDBACK_LEDGER_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
 export function clearAllPersonalLocalData(): void {
   try {
     localStorage.removeItem(LEGACY_PROFILE_KEY);
@@ -191,6 +260,7 @@ export function clearAllPersonalLocalData(): void {
     localStorage.removeItem(PROFILES_KEY);
     localStorage.removeItem(ACTIVE_PROFILE_ID_KEY);
     localStorage.removeItem(SAVED_KEY);
+    localStorage.removeItem(FIT_FEEDBACK_LEDGER_KEY);
   } catch {
     // Ignore
   }

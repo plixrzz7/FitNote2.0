@@ -141,10 +141,14 @@ export function getAvailableColors(
   product: Pick<Product, 'colors' | 'color_images' | 'title' | 'category' | 'fabric'>
 ): string[] {
   if (product.color_images && Object.keys(product.color_images).length > 0) {
-    const photoBackedKeys = Object.keys(product.color_images).filter((k) => {
-      const url = product.color_images?.[k];
-      return typeof url === 'string' && url.trim().length > 0;
-    });
+    const seenUrls = new Set<string>();
+    const photoBackedKeys: string[] = [];
+    for (const key of Object.keys(product.color_images)) {
+      const url = product.color_images[key]?.trim();
+      if (!url || seenUrls.has(url)) continue;
+      seenUrls.add(url);
+      photoBackedKeys.push(key);
+    }
     if (photoBackedKeys.length > 0) {
       return photoBackedKeys;
     }
