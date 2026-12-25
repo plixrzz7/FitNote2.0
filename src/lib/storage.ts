@@ -1,5 +1,10 @@
 import { createFounderSeedDataset } from '../data/fitnoteSeedDataset';
-import type { FitNoteDataset, FitOutcomeLedgerEntry, FitProfile } from '../types/fitnote';
+import type {
+  DisplayCurrencyCode,
+  FitNoteDataset,
+  FitOutcomeLedgerEntry,
+  FitProfile,
+} from '../types/fitnote';
 
 const DATASET_KEY = 'aptum_v7_unbranded_studio_779';
 const PREV_DATASET_KEYS = [
@@ -20,6 +25,8 @@ const PREV_ACTIVE_PROFILE_ID_KEY = 'onefit_v4_active_profile_id';
 const PROFILES_KEY = 'aptum_v1_profiles';
 const ACTIVE_PROFILE_ID_KEY = 'aptum_v1_active_profile_id';
 const SAVED_KEY = 'fitnote_v3_saved_ids';
+const DISPLAY_CURRENCY_KEY = 'aptum_v1_display_currency';
+const VALID_DISPLAY_CURRENCIES = new Set<DisplayCurrencyCode>(['SGD', 'USD', 'MYR', 'AUD']);
 const FIT_FEEDBACK_LEDGER_KEY = 'aptum_v1_fit_feedback_ledger';
 const MAX_LEDGER_ENTRIES = 500;
 
@@ -263,6 +270,26 @@ export function clearAllPersonalLocalData(): void {
     localStorage.removeItem(FIT_FEEDBACK_LEDGER_KEY);
   } catch {
     // Ignore
+  }
+}
+
+export function loadDisplayCurrency(): DisplayCurrencyCode {
+  try {
+    const raw = localStorage.getItem(DISPLAY_CURRENCY_KEY);
+    if (raw && VALID_DISPLAY_CURRENCIES.has(raw as DisplayCurrencyCode)) {
+      return raw as DisplayCurrencyCode;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'SGD';
+}
+
+export function saveDisplayCurrency(currency: DisplayCurrencyCode): void {
+  try {
+    localStorage.setItem(DISPLAY_CURRENCY_KEY, currency);
+  } catch {
+    // Ignore storage errors
   }
 }
 

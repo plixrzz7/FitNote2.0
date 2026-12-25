@@ -2,11 +2,12 @@ import React from 'react';
 import { Download, Trash2 } from 'lucide-react';
 import { formatProductPrice } from '../lib/sizingEngine';
 import { getStudioLookbookImage } from '../lib/studioLookbook';
-import type { Brand, Product } from '../types/fitnote';
+import type { Brand, DisplayCurrencyCode, Product } from '../types/fitnote';
 
 interface ShortlistSectionProps {
   savedProducts: Product[];
   brands: Brand[];
+  displayCurrency?: DisplayCurrencyCode;
   onRemove: (productId: string) => void;
   onClearAll: () => void;
   onExportPersonalData: () => void;
@@ -16,6 +17,7 @@ interface ShortlistSectionProps {
 export const ShortlistSection: React.FC<ShortlistSectionProps> = ({
   savedProducts,
   brands,
+  displayCurrency = 'SGD',
   onRemove,
   onClearAll,
   onExportPersonalData,
@@ -102,7 +104,12 @@ export const ShortlistSection: React.FC<ShortlistSectionProps> = ({
 
                 <div className="flex items-center gap-5">
                   <span className="font-mono text-sm font-medium text-[#f5f5f7] tabular-nums">
-                    {formatProductPrice(item.price, item.currency)}
+                    {formatProductPrice(
+                      item.price,
+                      item.currency,
+                      'Check retailer',
+                      displayCurrency
+                    )}
                   </span>
                   <button
                     type="button"

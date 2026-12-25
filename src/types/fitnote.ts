@@ -1,6 +1,8 @@
 export type MarketCode = 'SG' | 'MY' | 'ID' | 'TH' | 'SEA' | 'US' | 'UK' | 'EU' | 'AU' | 'Global';
 
-export type CurrencyCode = 'SGD' | 'USD' | 'GBP' | 'EUR' | 'AUD' | 'CAD';
+export type CurrencyCode = 'SGD' | 'USD' | 'GBP' | 'EUR' | 'AUD' | 'CAD' | 'MYR';
+
+export type DisplayCurrencyCode = 'SGD' | 'USD' | 'MYR' | 'AUD';
 
 export type MeasurementType = 'body' | 'finished_garment' | 'flat_lay';
 

@@ -83,7 +83,30 @@ const SGD_EXCHANGE_RATES: Record<string, number> = {
   GBP: 1.7,
   AUD: 0.88,
   CAD: 0.96,
+  MYR: 0.303,
 };
+
+export type DisplayCurrencyCode = 'SGD' | 'USD' | 'MYR' | 'AUD';
+
+export const DISPLAY_CURRENCY_OPTIONS: ReadonlyArray<{
+  code: DisplayCurrencyCode;
+  label: string;
+  symbol: string;
+  name: string;
+}> = [
+  { code: 'SGD', label: 'SGD', symbol: 'S$', name: 'Singapore Dollars (SGD)' },
+  { code: 'USD', label: 'USD', symbol: 'US$', name: 'US Dollars (USD)' },
+  { code: 'MYR', label: 'MYR', symbol: 'RM', name: 'Malaysian Ringgit (MYR)' },
+  { code: 'AUD', label: 'AUD', symbol: 'A$', name: 'Australian Dollars (AUD)' },
+];
+
+const DISPLAY_CURRENCY_META = new Map(
+  DISPLAY_CURRENCY_OPTIONS.map((opt) => [opt.code, opt])
+);
+
+export function getCurrencyDisplayName(code: DisplayCurrencyCode): string {
+  return DISPLAY_CURRENCY_META.get(code)?.name ?? 'Singapore Dollars (SGD)';
+}
 
 /**
  * Converts a product price from its source storefront currency into Singapore Dollars (SGD).
@@ -101,18 +124,39 @@ export function convertPriceToSgd(
 }
 
 /**
- * Formats every product price in Singapore Dollars (SGD), converting from USD/EUR/GBP/AUD/CAD when needed.
+ * Converts a product price from its source storefront currency into the selected display currency.
+ */
+export function convertPriceToCurrency(
+  price: number | null | undefined,
+  sourceCurrency?: string | null,
+  targetCurrency: DisplayCurrencyCode = 'SGD'
+): number | null {
+  const sgdPrice = convertPriceToSgd(price, sourceCurrency);
+  if (sgdPrice === null) {
+    return null;
+  }
+  if (targetCurrency === 'SGD') {
+    return sgdPrice;
+  }
+  const targetRateInSgd = SGD_EXCHANGE_RATES[targetCurrency] ?? 1;
+  return Math.round((sgdPrice / targetRateInSgd) * 100) / 100;
+}
+
+/**
+ * Formats a product price in the chosen display currency (defaults to SGD).
  */
 export function formatProductPrice(
   price: number | null | undefined,
   currency?: string | null,
-  fallback = 'Check retailer'
+  fallback = 'Check retailer',
+  displayCurrency: DisplayCurrencyCode = 'SGD'
 ): string {
-  const sgdPrice = convertPriceToSgd(price, currency);
-  if (sgdPrice === null) {
+  const converted = convertPriceToCurrency(price, currency, displayCurrency);
+  if (converted === null) {
     return fallback;
   }
-  return `S$${sgdPrice.toFixed(2)}`;
+  const symbol = DISPLAY_CURRENCY_META.get(displayCurrency)?.symbol ?? 'S$';
+  return `${symbol}${converted.toFixed(2)}`;
 }
 
 export function isVerifiedChart(chart?: SizeChart | null): boolean {

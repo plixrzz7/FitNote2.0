@@ -14,9 +14,11 @@ import {
   cleanFabricText,
   compareBodyProfileToChart,
   compareFlatGarmentWidth,
+  convertPriceToCurrency,
   convertToCm,
   evaluateBodyProfileCompatibility,
   formatProductPrice,
+  getCurrencyDisplayName,
   getGarmentFitGuidance,
   getPublicSizingStatus,
   sanitizeRetailerUrl,
@@ -1973,5 +1975,31 @@ describe('Data-Calibrated Cross-Brand Fit Engine & Feedback Loop', () => {
     expect(cranialOnly.confidence).toBe('medium');
     expect(cranialOnly.estimated_height_cm).toBeGreaterThanOrEqual(156);
     expect(cranialOnly.estimated_height_cm).toBeLessThanOrEqual(160);
+  });
+
+  it('converts and formats catalog prices across SGD, USD, MYR, and AUD and renders the selector defaulting to SGD', () => {
+    expect(formatProductPrice(100, 'SGD')).toBe('S$100.00');
+    expect(formatProductPrice(100, 'SGD', 'Check retailer', 'SGD')).toBe('S$100.00');
+    expect(formatProductPrice(134, 'SGD', 'Check retailer', 'USD')).toBe('US$100.00');
+    expect(formatProductPrice(88, 'SGD', 'Check retailer', 'AUD')).toBe('A$100.00');
+    expect(formatProductPrice(30.3, 'SGD', 'Check retailer', 'MYR')).toBe('RM100.00');
+
+    // Round-trip from non-SGD source storefront currency
+    expect(convertPriceToCurrency(50, 'USD', 'USD')).toBe(50);
+    expect(convertPriceToCurrency(50, 'AUD', 'AUD')).toBe(50);
+    expect(formatProductPrice(null, 'SGD', 'Check site', 'MYR')).toBe('Check site');
+
+    expect(getCurrencyDisplayName('SGD')).toBe('Singapore Dollars (SGD)');
+    expect(getCurrencyDisplayName('USD')).toBe('US Dollars (USD)');
+    expect(getCurrencyDisplayName('MYR')).toBe('Malaysian Ringgit (MYR)');
+    expect(getCurrencyDisplayName('AUD')).toBe('Australian Dollars (AUD)');
+
+    // Verify SSR renders the compact currency selector in the catalogue section with SGD/USD/MYR/AUD options
+    const html = renderToString(React.createElement(App));
+    expect(html).toContain('aria-label="Select currency"');
+    expect(html).toContain('<option value="SGD" selected="">SGD</option>');
+    expect(html).toContain('<option value="USD">USD</option>');
+    expect(html).toContain('<option value="MYR">MYR</option>');
+    expect(html).toContain('<option value="AUD">AUD</option>');
   });
 });

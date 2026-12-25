@@ -29,6 +29,7 @@ import {
 import type {
   Brand,
   CatalogFitOutcome,
+  DisplayCurrencyCode,
   FitFeedbackOutcome,
   FitProfile,
   Measurement,
@@ -66,6 +67,7 @@ interface ProductDetailDrawerProps {
     sizeLabel: string,
     outcome: FitFeedbackOutcome
   ) => void;
+  displayCurrency?: DisplayCurrencyCode;
 }
 
 export const ProductDetailDrawer: React.FC<ProductDetailDrawerProps> = ({
@@ -83,6 +85,7 @@ export const ProductDetailDrawer: React.FC<ProductDetailDrawerProps> = ({
   onOpenProfile,
   onOpenAiScan,
   onRecordFitFeedback,
+  displayCurrency = 'SGD',
 }) => {
   const [flatWidthInput, setFlatWidthInput] = useState<string>('52');
   const [selectedColor, setSelectedColor] = useState<string>('');
@@ -278,7 +281,12 @@ export const ProductDetailDrawer: React.FC<ProductDetailDrawerProps> = ({
                   {product.title}
                 </h2>
                 <span className="shrink-0 font-mono text-lg font-semibold text-[#ffffff] tabular-nums">
-                  {formatProductPrice(product.price, product.currency, 'Check site')}
+                  {formatProductPrice(
+                    product.price,
+                    product.currency,
+                    'Check site',
+                    displayCurrency
+                  )}
                 </span>
               </div>
 

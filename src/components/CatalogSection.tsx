@@ -23,6 +23,8 @@ import { runViewTransition, triggerHaptic } from '../lib/microInteractions';
 import {
   cleanFabricText,
   compareBodyProfileToChart,
+  convertPriceToSgd,
+  DISPLAY_CURRENCY_OPTIONS,
   formatProductPrice,
   getPublicSizingStatus,
   resolveChartsForProduct,
@@ -45,6 +47,7 @@ import { STUDIO_ASSETS } from '../lib/studioLookbook';
 import type {
   Brand,
   CatalogFitOutcome,
+  DisplayCurrencyCode,
   FitProfile,
   Measurement,
   Product,
@@ -79,6 +82,8 @@ interface CatalogSectionProps {
   onSelectProfile: (profileId: string) => void;
   onOpenAiScan: () => void;
   externalSearch?: { query: string; nonce: number } | null;
+  displayCurrency?: DisplayCurrencyCode;
+  onChangeDisplayCurrency?: (currency: DisplayCurrencyCode) => void;
 }
 
 const GROUP_META: Record<
@@ -144,6 +149,8 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
   onSelectProfile,
   onOpenAiScan,
   externalSearch,
+  displayCurrency = 'SGD',
+  onChangeDisplayCurrency,
 }) => {
   const [search, setSearch] = useState('');
   const [brandFilter, setBrandFilter] = useState('');
@@ -300,13 +307,15 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
     if (sortBy === 'low') {
       sorted.sort((a, b) => {
         const diff =
-          (a.product.price ?? Number.POSITIVE_INFINITY) -
-          (b.product.price ?? Number.POSITIVE_INFINITY);
+          (convertPriceToSgd(a.product.price, a.product.currency) ?? Number.POSITIVE_INFINITY) -
+          (convertPriceToSgd(b.product.price, b.product.currency) ?? Number.POSITIVE_INFINITY);
         return diff !== 0 ? diff : compareByAlphabetical(a, b);
       });
     } else if (sortBy === 'high') {
       sorted.sort((a, b) => {
-        const diff = (b.product.price ?? -1) - (a.product.price ?? -1);
+        const diff =
+          (convertPriceToSgd(b.product.price, b.product.currency) ?? -1) -
+          (convertPriceToSgd(a.product.price, a.product.currency) ?? -1);
         return diff !== 0 ? diff : compareByAlphabetical(a, b);
       });
     } else if (sortBy === 'brand') {
@@ -401,34 +410,54 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
             </p>
           </div>
 
-          <div className="inline-flex rounded-lg border border-[#23232c] bg-[#121217] p-1 text-xs">
-            {(
-              [
-                { id: 'Men', label: "Men's" },
-                { id: 'Women', label: "Women's" },
-                { id: 'all', label: 'All' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
+          <div className="flex flex-wrap items-center gap-2.5">
+            {onChangeDisplayCurrency && (
+              <select
+                aria-label="Select currency"
+                value={displayCurrency}
+                onChange={(e) => {
                   triggerHaptic('tap');
-                  runViewTransition(() => {
-                    setDepartmentScope(tab.id);
-                    setBrandFilter('');
-                    setCategoryFilter('');
-                  });
+                  onChangeDisplayCurrency(e.target.value as DisplayCurrencyCode);
                 }}
-                className={`whitespace-nowrap rounded-md px-4 py-1.5 font-medium transition-colors ${
-                  departmentScope === tab.id
-                    ? 'bg-[#ffffff] text-[#09090b]'
-                    : 'text-[#a1a1aa] hover:text-[#ffffff]'
-                }`}
+                className="h-[38px] cursor-pointer rounded-lg border border-[#23232c] bg-[#121217] px-3 text-xs font-medium text-[#f5f5f7] transition-colors hover:border-[#60a5fa]/60 focus:border-[#60a5fa] focus:outline-none"
               >
-                {tab.label}
-              </button>
-            ))}
+                {DISPLAY_CURRENCY_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <div className="inline-flex rounded-lg border border-[#23232c] bg-[#121217] p-1 text-xs">
+              {(
+                [
+                  { id: 'Men', label: "Men's" },
+                  { id: 'Women', label: "Women's" },
+                  { id: 'all', label: 'All' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('tap');
+                    runViewTransition(() => {
+                      setDepartmentScope(tab.id);
+                      setBrandFilter('');
+                      setCategoryFilter('');
+                    });
+                  }}
+                  className={`whitespace-nowrap rounded-md px-4 py-1.5 font-medium transition-colors ${
+                    departmentScope === tab.id
+                      ? 'bg-[#ffffff] text-[#09090b]'
+                      : 'text-[#a1a1aa] hover:text-[#ffffff]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -900,7 +929,12 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
 
                           <div className="mt-auto flex items-center justify-between border-t border-[#1f1f27] pt-3.5">
                             <span className="font-mono text-sm font-medium text-[#ffffff] tabular-nums">
-                              {formatProductPrice(product.price, product.currency)}
+                              {formatProductPrice(
+                                product.price,
+                                product.currency,
+                                'Check retailer',
+                                displayCurrency
+                              )}
                             </span>
                             <div className="flex items-center gap-3.5 text-xs font-medium">
                               <button

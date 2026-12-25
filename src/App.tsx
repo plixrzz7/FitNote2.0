@@ -18,17 +18,21 @@ import {
   downloadJsonFile,
   loadActiveProfileId,
   loadDataset,
+  loadDisplayCurrency,
   loadFitFeedbackLedger,
   loadFitProfiles,
   loadSavedIds,
   saveActiveProfileId,
+  saveDisplayCurrency,
   saveFitProfiles,
   saveSavedIds,
 } from './lib/storage';
 import { applyFeedbackCalibration } from './lib/brandCalibration';
 import { runViewTransition, triggerHaptic } from './lib/microInteractions';
+import { getCurrencyDisplayName } from './lib/sizingEngine';
 import type {
   CatalogFitOutcome,
+  DisplayCurrencyCode,
   FitFeedbackEntry,
   FitFeedbackOutcome,
   FitNoteDataset,
@@ -63,7 +67,15 @@ export function App() {
     query: string;
     nonce: number;
   } | null>(null);
+  const [displayCurrency, setDisplayCurrency] = useState<DisplayCurrencyCode>(() =>
+    loadDisplayCurrency()
+  );
   const [toast, setToast] = useState<string>('');
+
+  const handleChangeDisplayCurrency = (next: DisplayCurrencyCode) => {
+    setDisplayCurrency(next);
+    saveDisplayCurrency(next);
+  };
 
   const dynamicBrandOffsets = useMemo(
     () => applyFeedbackCalibration(feedbackLedger),
@@ -446,6 +458,8 @@ export function App() {
             onSelectProfile={handleSelectProfile}
             onOpenAiScan={() => setAiScanModalOpen(true)}
             externalSearch={externalCatalogSearch}
+            displayCurrency={displayCurrency}
+            onChangeDisplayCurrency={handleChangeDisplayCurrency}
           />
 
           <section
@@ -466,6 +480,7 @@ export function App() {
           <ShortlistSection
             savedProducts={savedProducts}
             brands={dataset.brands}
+            displayCurrency={displayCurrency}
             onRemove={handleToggleSave}
             onClearAll={() => {
               setSavedIds([]);
@@ -519,7 +534,7 @@ export function App() {
           </nav>
         </div>
         <div className="mx-auto mt-5 max-w-6xl border-t border-[#181820] px-6 pt-4 text-[11px] leading-relaxed text-[#6b6b7a]">
-          Product photos and trademarks belong exclusively to their respective brands and official retailers. All prices are shown in Singapore Dollars (SGD). See{' '}
+          Product photos and trademarks belong exclusively to their respective brands and official retailers. All prices are shown in {getCurrencyDisplayName(displayCurrency)}. See{' '}
           <button
             type="button"
             onClick={() => setPolicyDoc('terms')}
@@ -560,6 +575,7 @@ export function App() {
           setAiScanModalOpen(true);
         }}
         onRecordFitFeedback={handleRecordFitFeedback}
+        displayCurrency={displayCurrency}
       />
 
       <FitProfileModal
