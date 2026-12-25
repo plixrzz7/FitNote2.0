@@ -10,8 +10,10 @@ import {
   FlipHorizontal2,
   Plus,
   RefreshCw,
+  Ruler,
   Search,
   ShieldCheck,
+  Shirt,
   Sparkles,
   SwitchCamera,
   Timer,
@@ -49,6 +51,8 @@ interface ScanPhotoItem {
   dataUrl: string;
   base64: string;
   mimeType: 'image/jpeg';
+  width: number;
+  height: number;
 }
 
 interface AiFitScanResult {
@@ -181,7 +185,13 @@ function cmToFeetInches(cmValue: number): string {
 async function compressImageToJpegBase64(
   source: File | Blob,
   maxDimension = 768
-): Promise<{ dataUrl: string; base64: string; mimeType: 'image/jpeg' }> {
+): Promise<{
+  dataUrl: string;
+  base64: string;
+  mimeType: 'image/jpeg';
+  width: number;
+  height: number;
+}> {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(source);
     const img = new Image();
@@ -198,10 +208,10 @@ async function compressImageToJpegBase64(
           throw new Error('Could not initialize image processor.');
         }
         ctx.drawImage(img, 0, 0, width, height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
         const base64 = dataUrl.split(',')[1] ?? '';
         URL.revokeObjectURL(objectUrl);
-        resolve({ dataUrl, base64, mimeType: 'image/jpeg' });
+        resolve({ dataUrl, base64, mimeType: 'image/jpeg', width, height });
       } catch (err) {
         URL.revokeObjectURL(objectUrl);
         reject(err);
@@ -260,7 +270,7 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
   const [passportCut, setPassportCut] = useState<PassportCut>('regular');
   const [brandSearch, setBrandSearch] = useState<string>('');
   const [showAllBrands, setShowAllBrands] = useState<boolean>(false);
-  const [showBrandSizesSection, setShowBrandSizesSection] = useState<boolean>(false);
+  const [openResultPanel, setOpenResultPanel] = useState<'styles' | 'elevate' | 'brands' | null>(null);
   const [showMeasurementsEditor, setShowMeasurementsEditor] = useState<boolean>(false);
   const [preference, setPreference] = useState<FitPreference>(
     activeProfile?.preference ?? 'regular'
@@ -485,7 +495,7 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
       setCameraError('Camera is still warming up. Please try again in a second.');
       return;
     }
-    const maxDim = 600;
+    const maxDim = 768;
     const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
     const width = Math.max(1, Math.round(video.videoWidth * scale));
     const height = Math.max(1, Math.round(video.videoHeight * scale));
@@ -496,7 +506,7 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
     if (!ctx) return;
     // Always capture un-mirrored true orientation for accurate analysis and natural display
     ctx.drawImage(video, 0, 0, width, height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
     const base64 = dataUrl.split(',')[1] ?? '';
 
     setPhotos((prev) => {
@@ -509,6 +519,8 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
           dataUrl,
           base64,
           mimeType: 'image/jpeg',
+          width,
+          height,
         },
       ];
     });
@@ -544,13 +556,15 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
     setApiError('');
     setStepError('');
     try {
-      const compressed = await compressImageToJpegBase64(file, 600);
+      const compressed = await compressImageToJpegBase64(file, 768);
       const nextPhoto: ScanPhotoItem = {
         id: `file_${Date.now().toString(36)}`,
         angle: nextAngleForIndex(photos.length),
         dataUrl: compressed.dataUrl,
         base64: compressed.base64,
         mimeType: compressed.mimeType,
+        width: compressed.width,
+        height: compressed.height,
       };
       const nextList = [...photos, nextPhoto].slice(0, 3);
       setPhotos(nextList);
@@ -655,13 +669,19 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
             ],
           }),
         });
-        const data = (await res.json()) as {
+        const rawText = await res.text();
+        let data: {
           ok?: boolean;
           estimated_height_cm?: number | null;
           detected_department?: ShopperDepartment;
           confidence?: 'high' | 'medium' | 'low';
           note?: string;
-        };
+        } = {};
+        try {
+          data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+        } catch {
+          return;
+        }
         if (res.ok && data.ok) {
           const dept = data.detected_department ?? 'Unisex';
           const est = typeof data.estimated_height_cm === 'number' ? data.estimated_height_cm : null;
@@ -831,6 +851,8 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
             imageBase64: p.base64,
             mimeType: p.mimeType,
             angle: p.angle,
+            width: p.width,
+            height: p.height,
           })),
           heightCm: parsedHeight,
           weightKg: parsedWeight,
@@ -840,11 +862,23 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
         }),
       });
 
-      const payload = (await response.json()) as {
+      const rawText = await response.text();
+      let payload: {
         ok?: boolean;
         scan?: AiFitScanResult;
         error?: string;
-      };
+      } = {};
+      try {
+        payload = rawText ? (JSON.parse(rawText) as typeof payload) : {};
+      } catch {
+        throw new Error(
+          response.status === 404
+            ? 'AI Fit Scan service is not available on this deployment yet. Please try again after redeploying.'
+            : response.status === 413
+              ? 'Your photo payload is too large. Please try a smaller photo.'
+              : 'APTUM AI could not reach the analysis service right now. Please try again.'
+        );
+      }
 
       if (!response.ok || !payload.ok || !payload.scan) {
         throw new Error(payload.error || 'APTUM AI could not analyze this photo right now.');
@@ -1092,8 +1126,8 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
     setHeightEstimateConfidence(null);
     setBrandSearch('');
     setShowAllBrands(false);
-    setShowBrandSizesSection(false);
     setShowMeasurementsEditor(false);
+    setOpenResultPanel(null);
     setPassportCut('regular');
     setStep(1);
     setApiError('');
@@ -2044,235 +2078,323 @@ export const AiFitScanModal: React.FC<AiFitScanModalProps> = ({
                 )}
               </div>
 
-              {/* 2. AI Body-Frame Style Guide: What Looks Best on Your Frame */}
-              {resolvedStyleAdvice && liveCandidateProfile && (
-                <div className="rounded-xl border border-[#23232c] bg-[#121217] p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Sparkles className="h-4 w-4 text-[#60a5fa]" />
-                      <h3 className="font-display text-lg font-medium tracking-[-0.01em] text-[#f5f5f7]">
-                        What looks best on your frame
-                      </h3>
-                    </div>
-                    <span className="text-[11px] text-[#8f94a3]">
-                      Filter by &ldquo;Best fitting styles&rdquo; in the catalog
-                    </span>
-                  </div>
-
-                  <div className="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {(
-                      (resolvedDepartment === 'Men'
-                        ? (['Tops', 'Bottoms', 'Jackets'] as const)
-                        : (['Tops', 'Bottoms', 'Jackets', 'Dresses'] as const)
-                      ).map((group) => getCategoryStyleGuidance(group, liveCandidateProfile))
-                    ).map((guide) => (
-                      <div
-                        key={guide.group}
-                        className="rounded-lg border border-[#23232c] bg-[#0e0e13] p-4"
+              {/* 2. Unified Minimal Accordion: Styles, Outfit Elevation & Brand Sizes */}
+              <div className="divide-y divide-[#23232c] overflow-hidden rounded-2xl border border-[#2a2a36] bg-[#121217] text-[#f5f5f7]">
+                {/* Dropdown 1: Styles That Suit You */}
+                {resolvedStyleAdvice && liveCandidateProfile && (() => {
+                  const styleGroups = (
+                    resolvedDepartment === 'Men'
+                      ? (['Tops', 'Bottoms', 'Jackets'] as const)
+                      : (['Tops', 'Bottoms', 'Jackets', 'Dresses'] as const)
+                  ).map((group) => getCategoryStyleGuidance(group, liveCandidateProfile));
+                  const isOpen = openResultPanel === 'styles';
+                  return (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('tap');
+                          setOpenResultPanel((prev) => (prev === 'styles' ? null : 'styles'));
+                        }}
+                        aria-expanded={isOpen}
+                        className="flex w-full items-center justify-between gap-3 px-4 py-4 text-left transition-colors hover:bg-[#171720] sm:px-5"
                       >
-                        <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#8f94a3]">
-                          Best for {guide.group}
-                        </p>
-                        <p className="mt-1.5 text-sm font-semibold text-[#f5f5f7]">
-                          {guide.recommendedTypes.join(' · ')}
-                        </p>
-                        <p className="mt-1.5 text-xs leading-relaxed text-[#a1a1aa]">
-                          {guide.group === 'Tops'
-                            ? resolvedStyleAdvice.top_advice
-                            : guide.group === 'Bottoms'
-                              ? resolvedStyleAdvice.bottom_advice
-                              : guide.summary}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* 2b. Pro AI Stylist & Outfit Elevation Blueprint */}
-              {liveCandidateProfile && (
-                <StyleElevationCard
-                  profile={liveCandidateProfile}
-                  compact
-                  onShopPiece={
-                    onShopCatalogPiece
-                      ? (query) => {
-                          handleConfirmSave('session_only');
-                          onShopCatalogPiece(query);
-                        }
-                      : undefined
-                  }
-                />
-              )}
-
-              {/* 2. Collapsible Brand Size Guide (Closed by default for calm results) */}
-              <div className="overflow-hidden rounded-xl border border-[#23232c] bg-[#121217] text-[#f5f5f7]">
-                <button
-                  type="button"
-                  onClick={() => setShowBrandSizesSection((prev) => !prev)}
-                  aria-expanded={showBrandSizesSection}
-                  className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left transition-colors hover:bg-[#17171f]"
-                >
-                  <div>
-                    <h3 className="font-display text-base font-medium tracking-[-0.01em] text-[#f5f5f7]">
-                      Your brand sizes
-                    </h3>
-                    <p className="mt-0.5 text-xs text-[#9ca3af]">
-                      Check your recommended size across {brandPassport.length} brands.
-                    </p>
-                  </div>
-                  <ChevronDown
-                    className={`h-4 w-4 shrink-0 text-[#9ca3af] transition-transform duration-200 ${
-                      showBrandSizesSection ? 'rotate-180 text-white' : ''
-                    }`}
-                  />
-                </button>
-
-                {showBrandSizesSection && (
-                  <div className="border-t border-[#23232c] p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-xs text-[#a1a1aa]">
-                        Pick a garment cut below—sizes inside each brand adjust automatically.
-                      </p>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <div className="inline-flex rounded-md border border-[#23232c] bg-[#0e0e13] p-0.5 text-[11px]">
-                          {(
-                            [
-                              { id: 'Tops' as const, label: 'Tops' },
-                              { id: 'Trousers' as const, label: 'Bottoms' },
-                            ] as const
-                          ).map((cat) => (
-                            <button
-                              key={cat.id}
-                              type="button"
-                              onClick={() => setPassportCategory(cat.id)}
-                              className={`rounded px-2.5 py-1 font-semibold transition-colors ${
-                                passportCategory === cat.id
-                                  ? 'bg-white text-[#09090b]'
-                                  : 'text-[#9ea2ae] hover:text-[#f5f5f7]'
-                              }`}
-                            >
-                              {cat.label}
-                            </button>
-                          ))}
-                        </div>
-
-                        <div className="inline-flex rounded-md border border-[#23232c] bg-[#0e0e13] p-0.5 text-[11px]">
-                          {(['Men', 'Women', 'Unisex'] as const).map((dept) => (
-                            <button
-                              key={dept}
-                              type="button"
-                              onClick={() => setResolvedDepartment(dept)}
-                              className={`rounded px-2 py-1 font-semibold transition-colors ${
-                                resolvedDepartment === dept
-                                  ? 'bg-white text-[#09090b]'
-                                  : 'text-[#9ea2ae] hover:text-[#f5f5f7]'
-                              }`}
-                            >
-                              {dept}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Garment Cut Switcher */}
-                    <div className="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="grid grid-cols-3 rounded-lg border border-[#23232c] bg-[#0e0e13] p-1 text-xs">
-                        {(
-                          [
-                            { id: 'slim' as const, label: 'Slim cut' },
-                            { id: 'regular' as const, label: 'Regular cut' },
-                            { id: 'oversized' as const, label: 'Oversized cut' },
-                          ] as const
-                        ).map((cutOpt) => (
-                          <button
-                            key={cutOpt.id}
-                            type="button"
-                            onClick={() => {
-                              triggerHaptic('tap');
-                              setPassportCut(cutOpt.id);
-                            }}
-                            className={`rounded-md px-3 py-1.5 font-semibold transition-colors ${
-                              passportCut === cutOpt.id
-                                ? 'bg-[#3b82f6]/20 text-[#93c5fd]'
-                                : 'text-[#9ea2ae] hover:text-[#f5f5f7]'
-                            }`}
-                          >
-                            {cutOpt.label}
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="relative sm:w-56">
-                        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#71717a]" />
-                        <input
-                          type="text"
-                          value={brandSearch}
-                          onChange={(e) => setBrandSearch(e.target.value)}
-                          placeholder="Find a brand…"
-                          aria-label="Filter brands"
-                          className="h-9 w-full rounded-lg border border-[#23232c] bg-[#0e0e13] pl-8 pr-3 text-xs text-[#f5f5f7] placeholder:text-[#71717a] focus:border-[#60a5fa] focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="mt-4 divide-y divide-[#23232c] overflow-hidden rounded-lg border border-[#23232c] bg-[#0e0e13]">
-                      {visibleBrandPassport.length > 0 ? (
-                        visibleBrandPassport.map((entry) => (
-                          <div
-                            key={entry.brandName}
-                            className="flex items-center justify-between gap-4 px-4 py-3"
-                          >
-                            <div className="min-w-0">
-                              <p className="text-sm font-medium text-[#f5f5f7]">{entry.brandName}</p>
-                              <p className="mt-0.5 text-xs text-[#8f94a3]">{entry.note}</p>
-                            </div>
-
-                            {entry.status === 'matched' && entry.primarySize ? (
-                              <div className="shrink-0 text-right">
-                                <span className="font-mono text-base font-bold text-[#60a5fa] tabular-nums">
-                                  {entry.primarySize}
-                                </span>
-                                {entry.secondarySize && (
-                                  <span className="block font-mono text-[11px] text-[#8f94a3] tabular-nums">
-                                    {entry.secondarySize}
-                                  </span>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="shrink-0 font-mono text-xs text-[#6e7380]">—</span>
-                            )}
+                        <div className="flex min-w-0 items-center gap-3.5">
+                          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-[#3b82f6]/25 bg-[#3b82f6]/10 text-[#60a5fa]">
+                            <Shirt className="h-4 w-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <h3 className="truncate font-display text-[15px] font-semibold tracking-[-0.01em] text-white">
+                              Styles that suit you
+                            </h3>
+                            <p className="mt-0.5 truncate text-xs text-[#9ca3af]">
+                              Flattering cuts picked for your frame
+                            </p>
                           </div>
-                        ))
-                      ) : (
-                        <div className="px-4 py-6 text-center text-xs text-[#8f94a3]">
-                          No brands match &ldquo;{brandSearch.trim()}&rdquo;.
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="hidden text-[11px] font-medium text-[#60a5fa] sm:inline">
+                            {styleGroups.length} categories
+                          </span>
+                          <ChevronDown
+                            className={`h-4 w-4 text-[#9ca3af] transition-transform duration-200 ${
+                              isOpen ? 'rotate-180 text-white' : ''
+                            }`}
+                          />
+                        </div>
+                      </button>
+
+                      {isOpen && (
+                        <div className="border-t border-[#23232c] bg-[#0d0d12] p-4 sm:p-5">
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                            {styleGroups.map((guide) => (
+                              <div
+                                key={guide.group}
+                                className="rounded-xl border border-[#23232c] bg-[#121217] p-3.5"
+                              >
+                                <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#60a5fa]">
+                                  {guide.group}
+                                </p>
+                                <p className="mt-1 text-sm font-semibold text-white">
+                                  {guide.recommendedTypes.join(' · ')}
+                                </p>
+                                <p className="mt-1 text-xs leading-relaxed text-[#a1a1aa]">
+                                  {guide.group === 'Tops'
+                                    ? resolvedStyleAdvice.top_advice
+                                    : guide.group === 'Bottoms'
+                                      ? resolvedStyleAdvice.bottom_advice
+                                      : guide.summary}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
                         </div>
                       )}
                     </div>
+                  );
+                })()}
 
-                    {!brandSearch.trim() && brandPassport.length > 6 && (
+                {/* Dropdown 2: Elevate Your Style */}
+                {liveCandidateProfile && (() => {
+                  const isOpen = openResultPanel === 'elevate';
+                  return (
+                    <div>
                       <button
                         type="button"
-                        onClick={() => setShowAllBrands((prev) => !prev)}
-                        className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#23232c] bg-[#0e0e13] py-2.5 text-xs font-semibold text-[#d4d4d8] transition-colors hover:border-[#60a5fa] hover:text-white"
+                        onClick={() => {
+                          triggerHaptic('tap');
+                          setOpenResultPanel((prev) => (prev === 'elevate' ? null : 'elevate'));
+                        }}
+                        aria-expanded={isOpen}
+                        className="flex w-full items-center justify-between gap-3 px-4 py-4 text-left transition-colors hover:bg-[#171720] sm:px-5"
                       >
-                        <span>
-                          {showAllBrands
-                            ? 'Show top 6 brands'
-                            : `View all ${brandPassport.length} brands`}
-                        </span>
-                        <ChevronDown
-                          className={`h-3.5 w-3.5 transition-transform ${
-                            showAllBrands ? 'rotate-180' : ''
-                          }`}
-                        />
+                        <div className="flex min-w-0 items-center gap-3.5">
+                          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-[#3b82f6]/25 bg-[#3b82f6]/10 text-[#60a5fa]">
+                            <Sparkles className="h-4 w-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <h3 className="truncate font-display text-[15px] font-semibold tracking-[-0.01em] text-white">
+                              Elevate your style
+                            </h3>
+                            <p className="mt-0.5 truncate text-xs text-[#9ca3af]">
+                              Outfit combos &amp; best colors for you
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="hidden text-[11px] font-medium text-[#60a5fa] sm:inline">
+                            Stylist
+                          </span>
+                          <ChevronDown
+                            className={`h-4 w-4 text-[#9ca3af] transition-transform duration-200 ${
+                              isOpen ? 'rotate-180 text-white' : ''
+                            }`}
+                          />
+                        </div>
                       </button>
-                    )}
-                  </div>
-                )}
+
+                      {isOpen && (
+                        <div className="border-t border-[#23232c] bg-[#0d0d12]">
+                          <StyleElevationCard
+                            profile={liveCandidateProfile}
+                            compact
+                            embedded
+                            onShopPiece={
+                              onShopCatalogPiece
+                                ? (query) => {
+                                    handleConfirmSave('session_only');
+                                    onShopCatalogPiece(query);
+                                  }
+                                : undefined
+                            }
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* Dropdown 3: Your Size Across Brands */}
+                {(() => {
+                  const isOpen = openResultPanel === 'brands';
+                  return (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('tap');
+                          setOpenResultPanel((prev) => (prev === 'brands' ? null : 'brands'));
+                        }}
+                        aria-expanded={isOpen}
+                        className="flex w-full items-center justify-between gap-3 px-4 py-4 text-left transition-colors hover:bg-[#171720] sm:px-5"
+                      >
+                        <div className="flex min-w-0 items-center gap-3.5">
+                          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-[#3b82f6]/25 bg-[#3b82f6]/10 text-[#60a5fa]">
+                            <Ruler className="h-4 w-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <h3 className="truncate font-display text-[15px] font-semibold tracking-[-0.01em] text-white">
+                              Your size across brands
+                            </h3>
+                            <p className="mt-0.5 truncate text-xs text-[#9ca3af]">
+                              Recommended sizes by cut &amp; store
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="hidden text-[11px] font-medium text-[#60a5fa] tabular-nums sm:inline">
+                            {brandPassport.length} brands
+                          </span>
+                          <ChevronDown
+                            className={`h-4 w-4 text-[#9ca3af] transition-transform duration-200 ${
+                              isOpen ? 'rotate-180 text-white' : ''
+                            }`}
+                          />
+                        </div>
+                      </button>
+
+                      {isOpen && (
+                        <div className="border-t border-[#23232c] bg-[#0d0d12] p-4 sm:p-5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="inline-flex rounded-md border border-[#23232c] bg-[#121217] p-0.5 text-[11px]">
+                              {(
+                                [
+                                  { id: 'Tops' as const, label: 'Tops' },
+                                  { id: 'Trousers' as const, label: 'Bottoms' },
+                                ] as const
+                              ).map((cat) => (
+                                <button
+                                  key={cat.id}
+                                  type="button"
+                                  onClick={() => setPassportCategory(cat.id)}
+                                  className={`rounded px-2.5 py-1 font-semibold transition-colors ${
+                                    passportCategory === cat.id
+                                      ? 'bg-white text-[#09090b]'
+                                      : 'text-[#9ea2ae] hover:text-[#f5f5f7]'
+                                  }`}
+                                >
+                                  {cat.label}
+                                </button>
+                              ))}
+                            </div>
+
+                            <div className="inline-flex rounded-md border border-[#23232c] bg-[#121217] p-0.5 text-[11px]">
+                              {(['Men', 'Women', 'Unisex'] as const).map((dept) => (
+                                <button
+                                  key={dept}
+                                  type="button"
+                                  onClick={() => setResolvedDepartment(dept)}
+                                  className={`rounded px-2 py-1 font-semibold transition-colors ${
+                                    resolvedDepartment === dept
+                                      ? 'bg-white text-[#09090b]'
+                                      : 'text-[#9ea2ae] hover:text-[#f5f5f7]'
+                                  }`}
+                                >
+                                  {dept}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          {/* Garment Cut Switcher */}
+                          <div className="mt-3 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                            <div className="grid grid-cols-3 rounded-lg border border-[#23232c] bg-[#121217] p-1 text-xs">
+                              {(
+                                [
+                                  { id: 'slim' as const, label: 'Slim' },
+                                  { id: 'regular' as const, label: 'Regular' },
+                                  { id: 'oversized' as const, label: 'Oversized' },
+                                ] as const
+                              ).map((cutOpt) => (
+                                <button
+                                  key={cutOpt.id}
+                                  type="button"
+                                  onClick={() => {
+                                    triggerHaptic('tap');
+                                    setPassportCut(cutOpt.id);
+                                  }}
+                                  className={`rounded-md px-3 py-1.5 font-semibold transition-colors ${
+                                    passportCut === cutOpt.id
+                                      ? 'bg-[#3b82f6]/20 text-[#93c5fd]'
+                                      : 'text-[#9ea2ae] hover:text-[#f5f5f7]'
+                                  }`}
+                                >
+                                  {cutOpt.label}
+                                </button>
+                              ))}
+                            </div>
+
+                            <div className="relative sm:w-52">
+                              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#71717a]" />
+                              <input
+                                type="text"
+                                value={brandSearch}
+                                onChange={(e) => setBrandSearch(e.target.value)}
+                                placeholder="Search brand…"
+                                aria-label="Filter brands"
+                                className="h-9 w-full rounded-lg border border-[#23232c] bg-[#121217] pl-8 pr-3 text-xs text-[#f5f5f7] placeholder:text-[#71717a] focus:border-[#60a5fa] focus:outline-none"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="mt-3 divide-y divide-[#23232c] overflow-hidden rounded-xl border border-[#23232c] bg-[#121217]">
+                            {visibleBrandPassport.length > 0 ? (
+                              visibleBrandPassport.map((entry) => (
+                                <div
+                                  key={entry.brandName}
+                                  className="flex items-center justify-between gap-4 px-4 py-3"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="text-sm font-medium text-[#f5f5f7]">{entry.brandName}</p>
+                                    <p className="mt-0.5 text-xs text-[#8f94a3]">{entry.note}</p>
+                                  </div>
+
+                                  {entry.status === 'matched' && entry.primarySize ? (
+                                    <div className="shrink-0 text-right">
+                                      <span className="font-mono text-base font-bold text-[#60a5fa] tabular-nums">
+                                        {entry.primarySize}
+                                      </span>
+                                      {entry.secondarySize && (
+                                        <span className="block font-mono text-[11px] text-[#8f94a3] tabular-nums">
+                                          {entry.secondarySize}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="shrink-0 font-mono text-xs text-[#6e7380]">—</span>
+                                  )}
+                                </div>
+                              ))
+                            ) : (
+                              <div className="px-4 py-6 text-center text-xs text-[#8f94a3]">
+                                No brands match &ldquo;{brandSearch.trim()}&rdquo;.
+                              </div>
+                            )}
+                          </div>
+
+                          {!brandSearch.trim() && brandPassport.length > 6 && (
+                            <button
+                              type="button"
+                              onClick={() => setShowAllBrands((prev) => !prev)}
+                              className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#23232c] bg-[#121217] py-2.5 text-xs font-semibold text-[#d4d4d8] transition-colors hover:border-[#60a5fa] hover:text-white"
+                            >
+                              <span>
+                                {showAllBrands
+                                  ? 'Show top 6 brands'
+                                  : `View all ${brandPassport.length} brands`}
+                              </span>
+                              <ChevronDown
+                                className={`h-3.5 w-3.5 transition-transform ${
+                                  showAllBrands ? 'rotate-180' : ''
+                                }`}
+                              />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* 4. Clean Save Controls */}

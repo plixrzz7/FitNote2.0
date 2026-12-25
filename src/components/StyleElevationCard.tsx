@@ -22,6 +22,7 @@ interface StyleElevationCardProps {
   profile: FitProfile | null;
   dynamicBrandOffsets?: DynamicBrandOffsetState;
   compact?: boolean;
+  embedded?: boolean;
   onOpenAiScan?: () => void;
   onShopPiece?: (query: string) => void;
 }
@@ -95,10 +96,11 @@ export function StyleElevationCard({
   profile,
   dynamicBrandOffsets,
   compact = false,
+  embedded = false,
   onOpenAiScan,
   onShopPiece,
 }: StyleElevationCardProps) {
-  const [isOpen, setIsOpen] = useState(false);
+  const [isOpen, setIsOpen] = useState(embedded);
   const [styleVibe, setStyleVibe] = useState<StyleVibe | ''>('');
   const [occasion, setOccasion] = useState<StyleOccasion | ''>('');
   const [aiResult, setAiResult] = useState<StyleElevationResult | null>(null);
@@ -216,45 +218,61 @@ export function StyleElevationCard({
       ? getColorPairingTip(selectedColorName, paletteNames)
       : '';
 
+  const showBody = embedded || isOpen;
+
   return (
-    <div className="overflow-hidden rounded-2xl border border-[#23232c] bg-[#111116] text-[#f5f5f7]">
+    <div
+      className={
+        embedded
+          ? 'text-[#f5f5f7]'
+          : 'overflow-hidden rounded-2xl border border-[#23232c] bg-[#111116] text-[#f5f5f7]'
+      }
+    >
       {/* Collapsed-by-default Dropdown Trigger */}
-      <button
-        type="button"
-        onClick={() => {
-          triggerHaptic('tap');
-          setIsOpen((prev) => !prev);
-        }}
-        aria-expanded={isOpen}
-        className={`flex w-full items-center justify-between gap-4 text-left transition-colors hover:bg-[#16161e] ${
-          compact ? 'px-4 py-3.5' : 'px-6 py-4.5'
-        }`}
-      >
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 shrink-0 text-[#60a5fa]" />
-            <span
-              className={`font-display font-semibold tracking-[-0.015em] text-white ${
-                compact ? 'text-base' : 'text-lg'
-              }`}
-            >
-              Elevate Your Style
-            </span>
-          </div>
-          <p className="mt-0.5 text-xs text-[#9ca3af]">
-            Quick outfit ideas &amp; colors matched to your shape.
-          </p>
-        </div>
-        <ChevronDown
-          className={`h-4 w-4 shrink-0 text-[#9ca3af] transition-transform duration-200 ${
-            isOpen ? 'rotate-180 text-white' : ''
+      {!embedded && (
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic('tap');
+            setIsOpen((prev) => !prev);
+          }}
+          aria-expanded={isOpen}
+          className={`flex w-full items-center justify-between gap-4 text-left transition-colors hover:bg-[#16161e] ${
+            compact ? 'px-4 py-3.5' : 'px-6 py-4.5'
           }`}
-        />
-      </button>
+        >
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 shrink-0 text-[#60a5fa]" />
+              <span
+                className={`font-display font-semibold tracking-[-0.015em] text-white ${
+                  compact ? 'text-base' : 'text-lg'
+                }`}
+              >
+                Elevate Your Style
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-[#9ca3af]">
+              Quick outfit ideas &amp; colors matched to your shape.
+            </p>
+          </div>
+          <ChevronDown
+            className={`h-4 w-4 shrink-0 text-[#9ca3af] transition-transform duration-200 ${
+              isOpen ? 'rotate-180 text-white' : ''
+            }`}
+          />
+        </button>
+      )}
 
       {/* Expanded Interactive Content — Neutral Unselected Default */}
-      {isOpen && (
-        <div className={`border-t border-[#23232c] ${compact ? 'space-y-4 p-4' : 'space-y-5 p-6'}`}>
+      {showBody && (
+        <div
+          className={
+            embedded
+              ? 'space-y-4 p-4'
+              : `border-t border-[#23232c] ${compact ? 'space-y-4 p-4' : 'space-y-5 p-6'}`
+          }
+        >
           {!profile && !compact && (
             <p className="text-xs text-[#9ca3af]">
               Using average proportions.{' '}

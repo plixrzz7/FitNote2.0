@@ -1065,15 +1065,12 @@ export function calibrateVisionEstimate(
   const widths = parsed.estimated_frontal_widths_cm;
   const sideDepths = parsed.estimated_side_depths_cm;
   const ratios = parsed.depth_to_width_ratios;
+  let geoChestRef: number | null = null;
 
-  if (widths && (ratios || (imagesCount >= 2 && sideDepths))) {
-    const rawCw = Number(widths.chest_width_cm);
-    const rawWw = Number(widths.waist_width_cm);
-    const rawHw = Number(widths.hip_width_cm);
-
-    const cw = Number.isFinite(rawCw) ? rawCw * perspectiveFactor : NaN;
-    const ww = Number.isFinite(rawWw) ? rawWw * perspectiveFactor : NaN;
-    const hw = Number.isFinite(rawHw) ? rawHw * perspectiveFactor : NaN;
+  if (widths) {
+    const cw = Number(widths.chest_width_cm) * perspectiveFactor;
+    const ww = Number(widths.waist_width_cm) * perspectiveFactor;
+    const hw = Number(widths.hip_width_cm) * perspectiveFactor;
 
     const cd = imagesCount >= 2 ? Number(sideDepths?.chest_depth_cm) : NaN;
     const wd = imagesCount >= 2 ? Number(sideDepths?.waist_depth_cm) : NaN;
@@ -1083,10 +1080,18 @@ export function calibrateVisionEstimate(
     const wr = Number(ratios?.waist_ratio);
     const hr = Number(ratios?.hip_ratio);
 
-    // For lean_slim builds, cap elliptical depth ratio to realistic flat-torso geometry (<= 0.65)
+    // Reject impossible depth ratios (e.g. > 1.05 or <= 0.4) instead of clamping a hallucinated outlier into maxDepth
+    const defaultRatio =
+      somatotype === 'lean_slim'
+        ? 0.63
+        : somatotype === 'broad_muscular' || somatotype === 'curvy_full'
+          ? 0.76
+          : 0.71;
     const maxDepth = somatotype === 'lean_slim' ? 0.65 : 0.86;
     const minDepth = somatotype === 'broad_muscular' || somatotype === 'curvy_full' ? 0.7 : 0.56;
-    const clampRatio = (r: number) => Math.min(maxDepth, Math.max(minDepth, r));
+    const isValidRatio = (r: number) => Number.isFinite(r) && r >= 0.4 && r <= 1.05;
+    const clampRatio = (r: number) =>
+      Math.min(maxDepth, Math.max(minDepth, isValidRatio(r) ? r : defaultRatio));
 
     let usedDirectSide = false;
     let usedRamanujan = false;
@@ -1094,11 +1099,13 @@ export function calibrateVisionEstimate(
     if (Number.isFinite(cw) && cw >= 22 && cw <= 55) {
       if (Number.isFinite(cd) && cd >= 14 && cd <= 42) {
         const geoChest = ramanujanEllipseFromAxes(cw, cd, CHEST_TAPE_FACTOR);
+        geoChestRef = geoChest;
         chest = clampCm(chest * 0.3 + geoChest * 0.7, 66, 155);
         usedDirectSide = true;
-      } else if (Number.isFinite(cr)) {
+      } else if (isValidRatio(cr)) {
         const geoChest =
           Math.round(ramanujanEllipsePerimeter(cw, clampRatio(cr)) * CHEST_TAPE_FACTOR * 10) / 10;
+        geoChestRef = geoChest;
         chest = clampCm(chest * 0.4 + geoChest * 0.6, 66, 155);
         usedRamanujan = true;
       }
@@ -1109,7 +1116,7 @@ export function calibrateVisionEstimate(
         const geoWaist = ramanujanEllipseFromAxes(ww, wd, WAIST_TAPE_FACTOR);
         waist = clampCm(waist * 0.3 + geoWaist * 0.7, 52, 145);
         usedDirectSide = true;
-      } else if (Number.isFinite(wr)) {
+      } else if (isValidRatio(wr)) {
         const geoWaist =
           Math.round(ramanujanEllipsePerimeter(ww, clampRatio(wr)) * WAIST_TAPE_FACTOR * 10) / 10;
         waist = clampCm(waist * 0.4 + geoWaist * 0.6, 52, 145);
@@ -1122,7 +1129,7 @@ export function calibrateVisionEstimate(
         const geoHips = ramanujanEllipseFromAxes(hw, hd, HIP_TAPE_FACTOR);
         hips = clampCm(hips * 0.3 + geoHips * 0.7, 74, 165);
         usedDirectSide = true;
-      } else if (Number.isFinite(hr)) {
+      } else if (isValidRatio(hr)) {
         const geoHips =
           Math.round(ramanujanEllipsePerimeter(hw, clampRatio(hr)) * HIP_TAPE_FACTOR * 10) / 10;
         hips = clampCm(hips * 0.4 + geoHips * 0.6, 74, 165);
@@ -1141,13 +1148,17 @@ export function calibrateVisionEstimate(
     hips = clampCm(hips * 0.985, 74, 165);
   }
 
-  // 1b. Residual arm/pocket optical-drape trim on single front photos in casual/loose clothing
+  // 1b. Residual arm/pocket optical-drape trim (counters 2D shirt & pocket flare on single front photos)
   const bulkClass = parsed.clothing_bulk_class;
+  const rawChestExceedsGeo =
+    geoChestRef !== null &&
+    Number.isFinite(Number(parsed.chest_cm)) &&
+    Number(parsed.chest_cm) > geoChestRef + 1.5;
   if (
     imagesCount === 1 &&
-    (bulkClass === 'regular_drape' ||
-      bulkClass === 'loose_or_oversized' ||
-      bulkClass === 'heavy_outerwear')
+    (bulkClass === 'loose_or_oversized' ||
+      bulkClass === 'heavy_outerwear' ||
+      (bulkClass === 'regular_drape' && (geoChestRef === null || rawChestExceedsGeo)))
   ) {
     const chestTrim =
       bulkClass === 'heavy_outerwear' ? 2.5 : bulkClass === 'loose_or_oversized' ? 2.0 : 1.2;

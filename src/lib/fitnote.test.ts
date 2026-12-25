@@ -671,6 +671,88 @@ describe('APTUM AI Anthropometric Calibration & Brand Triangulation', () => {
     expect(curvyWoman.adaptations_applied.some((a) => a.includes('Pocket-flare'))).toBe(false);
   });
 
+  it('rejects impossible hallucinated depth ratios (> 1.05), trims loose clothing drape, and populates deterministic style_advice', () => {
+    // Reproduces a real Flash Lite failure mode where depth_to_width_ratios exploded to [1.45, 1.25, 1.2]
+    const corruptedRatios = calibrateVisionEstimate(
+      {
+        photo_usable: true,
+        detected_department: 'Men',
+        frame_somatotype: 'balanced_average',
+        clothing_bulk_class: 'regular_drape',
+        estimated_frontal_widths_cm: {
+          chest_width_cm: 33.5,
+          waist_width_cm: 30.0,
+          hip_width_cm: 33.0,
+        },
+        depth_to_width_ratios: {
+          chest_ratio: 1.45,
+          waist_ratio: 1.25,
+          hip_ratio: 1.2,
+        },
+        chest_cm: 98.0,
+        waist_cm: 81.0,
+        hips_cm: 95.0,
+      },
+      {
+        imagesCount: 1,
+        heightCm: 175,
+        weightKg: 67,
+        department: 'Men',
+        preference: 'regular',
+        anchors: triangulateBrandAnchors(),
+      }
+    );
+
+    // Must NOT slam 1.45 into maxDepth=0.86 and blow chest up to 100+ cm
+    expect(corruptedRatios.chest_cm).toBeLessThan(96);
+    expect(corruptedRatios.waist_cm).toBeLessThan(82);
+    expect(corruptedRatios.hips_cm).toBeLessThan(93);
+
+    // Valid ratios on regular_drape + loose_or_oversized apply Ramanujan geometry & clothing-drape trim
+    const cleanLoose = calibrateVisionEstimate(
+      {
+        photo_usable: true,
+        detected_department: 'Men',
+        frame_somatotype: 'balanced_average',
+        clothing_bulk_class: 'loose_or_oversized',
+        estimated_frontal_widths_cm: {
+          chest_width_cm: 33.5,
+          waist_width_cm: 30.5,
+          hip_width_cm: 33.0,
+        },
+        depth_to_width_ratios: {
+          chest_ratio: 0.71,
+          waist_ratio: 0.7,
+          hip_ratio: 0.71,
+        },
+        chest_cm: 98.0,
+        waist_cm: 81.0,
+        hips_cm: 95.0,
+      },
+      {
+        imagesCount: 1,
+        heightCm: 175,
+        weightKg: 67,
+        department: 'Men',
+        preference: 'regular',
+        anchors: triangulateBrandAnchors(),
+      }
+    );
+
+    expect(
+      cleanLoose.adaptations_applied.some((a) =>
+        a.includes('Ramanujan 3D ellipse geometry applied')
+      )
+    ).toBe(true);
+    expect(cleanLoose.chest_cm).toBeGreaterThanOrEqual(89);
+    expect(cleanLoose.chest_cm).toBeLessThanOrEqual(93.5);
+    expect(cleanLoose.waist_cm).toBeGreaterThanOrEqual(77);
+    expect(cleanLoose.waist_cm).toBeLessThanOrEqual(81.5);
+    // Deterministic style_advice is always populated even when omitted from the vision response
+    expect(cleanLoose.style_advice.best_top_cuts.length).toBeGreaterThan(0);
+    expect(cleanLoose.style_advice.best_bottom_cuts.length).toBeGreaterThan(0);
+  });
+
   it('isolates chest vs waist/hips by garmentType and adjusts for slim vs relaxed/oversized garment cuts', () => {
     const topRegular = triangulateBrandAnchors(
       {

@@ -41,12 +41,16 @@ interface IncomingScanImage {
   imageBase64?: unknown;
   mimeType?: unknown;
   angle?: unknown;
+  width?: unknown;
+  height?: unknown;
 }
 
 interface NormalizedScanImage {
   base64: string;
   mimeType: string;
   angle: string;
+  width?: number;
+  height?: number;
 }
 
 interface AiFitScanPayload {
@@ -213,16 +217,6 @@ const FIT_SCAN_SCHEMA = {
     shoulder_width_cm: { type: 'number' },
     detected_build: { type: 'string' },
     quality_feedback: { type: 'string' },
-    style_advice: {
-      type: 'object',
-      properties: {
-        best_top_cuts: { type: 'array', items: { type: 'string' } },
-        top_advice: { type: 'string' },
-        best_bottom_cuts: { type: 'array', items: { type: 'string' } },
-        bottom_advice: { type: 'string' },
-      },
-      required: ['best_top_cuts', 'top_advice', 'best_bottom_cuts', 'bottom_advice'],
-    },
   },
   required: [
     'photo_usable',
@@ -241,20 +235,19 @@ const FIT_SCAN_SCHEMA = {
     'shoulder_width_cm',
     'detected_build',
     'quality_feedback',
-    'style_advice',
   ],
 };
 
-const SYSTEM_INSTRUCTION = `APTUM Apparel Photogrammetry & Personal Stylist AI. Output physical snug ISO 8559 tape readings (zero Western-average bias) + concise frame-tailored styling advice:
-- Estimate barefoot standing height in cm (estimated_height_cm) from head-to-body cranial ratio, leg-to-torso ratio, background scale cues, and shoe-sole subtraction.
-- Chest/bust: level at fullest chest; chest_width_cm strictly INSIDE armpit creases (never include arms/sleeves).
-- Waist: narrowest torso crease (~2 cm above navel), not belt level.
-- Hips: fullest seat with trouser pocket flare stripped out (lean men hips sit only +7–10 cm above waist).
-- Inseam: ~44–44.5% barefoot height (subtract shoe sole if worn).
-- Depth ratio b/a: lean_slim 0.60–0.65; athletic_taper 0.70–0.74; balanced 0.69–0.73; broad/curvy 0.74–0.82.
-- Side photo: populate estimated_side_depths_cm (2b) ONLY if side photo provided, else 0.
-- Deduct clothing drape (fitted 2.5–4 cm, regular 4.5–7.5 cm, loose 7.5–13 cm, heavy 9–14 cm). Keep detected_build <= 3 words and quality_feedback <= 12 words.
-- style_advice: List 2-3 simple flattering fit cuts for tops (e.g. Fitted Tee, Polo, Boxy Tee) and bottoms (e.g. Straight Pants, Relaxed Chinos, Wide-Leg Pants), plus 1 short plain-English line each (<= 16 words).`;
+const SYSTEM_INSTRUCTION = `APTUM ISO 8559 Anthropometry AI. Estimate snug bare-body tailor tape measurements (cm) accurately from clothing photos with zero Western-average bias.
+1. Estimate estimated_height_cm from barefoot cranial/leg proportions (subtract shoe sole height).
+2. Classify clothing_bulk_class and camera_distance_class carefully.
+3. Estimate bare-body frontal torso widths (cm), stripping garment drape and excluding hanging arms/sleeves and trouser pocket flare:
+   - chest_width_cm: torso breadth directly across the chest at armpit creases (NOT outer sleeves).
+   - waist_width_cm: narrowest natural waist crease (~2 cm above navel).
+   - hip_width_cm: fullest seat/pelvis silhouette.
+4. Estimate depth_to_width_ratios (b/a, ALWAYS strictly between 0.58 and 0.84): lean_slim 0.60-0.65, athletic_taper 0.70-0.74, balanced_average 0.69-0.73, broad_muscular/curvy_full 0.74-0.82. Populate estimated_side_depths_cm ONLY when a side photo is provided; otherwise set all three to 0.
+5. Report snug bare-body circumferences (chest_cm, waist_cm, hips_cm) matching the person's actual frame and stripped clothing widths, shoulder_width_cm (acromion to acromion), and inseam_cm (~44.5% men / 44% women of barefoot height).
+6. detected_build <= 3 words. quality_feedback <= 10 words.`;
 
 const HEIGHT_ESTIMATE_SCHEMA = {
   type: 'object',
@@ -311,11 +304,11 @@ type HeightEstimateOutput = CalibratedHeightResult;
 
 async function runHeightModelRequest(
   ai: GoogleGenAI,
-  model: string,
-  primaryImage: NormalizedScanImage
+  primaryImage: NormalizedScanImage,
+  thinkingLevel: 'minimal' | 'low'
 ): Promise<HeightEstimateOutput> {
   const interaction = await ai.interactions.create({
-    model,
+    model: 'gemini-3.5-flash-lite',
     input: [
       {
         type: 'image' as const,
@@ -329,7 +322,7 @@ async function runHeightModelRequest(
     ],
     system_instruction: HEIGHT_ESTIMATE_SYSTEM,
     generation_config: {
-      thinking_level: 'minimal',
+      thinking_level: thinkingLevel,
       seed: 42,
     },
     response_format: {
@@ -355,9 +348,9 @@ async function callGeminiHeightEstimate(
   // Only the single best front photo is needed — cuts latency & vision tokens dramatically
   const primaryImage = images.find((img) => img.angle === 'front') ?? images[0];
   try {
-    return await runHeightModelRequest(ai, 'gemini-3.5-flash-lite', primaryImage);
+    return await runHeightModelRequest(ai, primaryImage, 'minimal');
   } catch {
-    return await runHeightModelRequest(ai, 'gemini-helium', primaryImage);
+    return await runHeightModelRequest(ai, primaryImage, 'low');
   }
 }
 
@@ -428,54 +421,48 @@ async function callGeminiFitScan(
     },
   ];
 
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        input: inputBlocks,
-        system_instruction: SYSTEM_INSTRUCTION,
-        generation_config: {
-          thinking_level: 'low',
-          seed: 42,
-        },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: FIT_SCAN_SCHEMA,
-        },
-        store: false,
-      });
+  const runFitScanModel = async (
+    thinkingLevel: 'low' | 'minimal'
+  ): Promise<CalibratedScanOutput> => {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-3.5-flash-lite',
+      input: inputBlocks,
+      system_instruction: SYSTEM_INSTRUCTION,
+      generation_config: {
+        thinking_level: thinkingLevel,
+        seed: 42,
+      },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: FIT_SCAN_SCHEMA,
+      },
+      store: false,
+    });
 
-      const rawText = interaction.output_text?.trim();
-      if (!rawText) {
-        throw new Error('Model returned an empty response.');
-      }
-
-      const parsed = JSON.parse(rawText) as RawVisionEstimate;
-      return calibrateVisionEstimate(parsed, {
-        imagesCount: images.length,
-        heightCm,
-        weightKg,
-        trouserWaistInches,
-        userBuild,
-        department,
-        preference,
-        anchors,
-      });
-    } catch (err) {
-      lastError = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      const isTransient =
-        msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('ECONNRESET');
-      if (attempt === 0 && isTransient) {
-        await new Promise((resolve) => setTimeout(resolve, 650));
-        continue;
-      }
-      throw err;
+    const rawText = interaction.output_text?.trim();
+    if (!rawText) {
+      throw new Error('Model returned an empty response.');
     }
+
+    const parsed = JSON.parse(rawText) as RawVisionEstimate;
+    return calibrateVisionEstimate(parsed, {
+      imagesCount: images.length,
+      heightCm,
+      weightKg,
+      trouserWaistInches,
+      userBuild,
+      department,
+      preference,
+      anchors,
+    });
+  };
+
+  try {
+    return await runFitScanModel('low');
+  } catch {
+    return await runFitScanModel('minimal');
   }
-  throw lastError;
 }
 
 function normalizeIncomingImages(body: AiFitScanPayload): {
@@ -534,7 +521,18 @@ function normalizeIncomingImages(body: AiFitScanPayload): {
           : normalized.length === 1
             ? 'side'
             : 'full';
-    normalized.push({ base64: cleanBase64, mimeType: rawMime, angle });
+    const parseDim = (val: unknown): number | undefined => {
+      const n = Number(val);
+      return Number.isFinite(n) && n >= 64 && n <= 8192 ? Math.round(n) : undefined;
+    };
+    const width = parseDim(item.width);
+    const height = parseDim(item.height);
+    normalized.push({
+      base64: cleanBase64,
+      mimeType: rawMime,
+      angle,
+      ...(width && height ? { width, height } : {}),
+    });
   }
 
   return { images: normalized };
@@ -653,7 +651,7 @@ async function callGeminiAiStylist(
   ].join('\n');
 
   const interaction = await ai.interactions.create({
-    model: 'gemini-helium',
+    model: 'gemini-3.5-flash-lite',
     input: prompt,
     system_instruction: AI_STYLIST_SYSTEM,
     generation_config: {
@@ -750,7 +748,7 @@ async function startServer() {
     res.json({
       ok: true,
       service: 'aptum-server',
-      model: 'gemini-helium',
+      model: 'gemini-3.5-flash-lite',
       aiConfigured: Boolean(resolveGeminiApiKey()),
     });
   });
@@ -886,6 +884,7 @@ async function startServer() {
           preference,
           anchors: anchors.consensus,
           angles: images.map((i) => i.angle),
+          dims: images.map((i) => [i.width ?? 0, i.height ?? 0]),
         })
       );
       for (const img of images) {
