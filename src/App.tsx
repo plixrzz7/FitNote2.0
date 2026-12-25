@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Analytics } from '@vercel/analytics/react';
 import { Camera, ShieldCheck } from 'lucide-react';
 import { AiFitScanModal } from './components/AiFitScanModal';
 import { AptumLogo } from './components/AptumLogo';
@@ -615,6 +616,7 @@ export function App() {
           {toast}
         </div>
       )}
+      <Analytics />
     </div>
   );
 }
