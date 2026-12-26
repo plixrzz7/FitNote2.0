@@ -493,64 +493,121 @@ export function App() {
       </main>
 
       {/* Obsidian Architectural Footer */}
-      <footer className="border-t border-[#23232c] bg-[#09090b] py-12 text-[#7e7e8c]">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 text-xs">
-          <div className="flex flex-wrap items-center gap-3">
-            <AptumLogo surface="dark" size="sm" />
-            <span className="text-[#7e7e8c]">
-              © 2026 APTUM. All rights reserved. · Independent algorithmic sizing platform.
-            </span>
+      <footer className="border-t border-[#1f1f29] bg-[#09090b] py-12 text-[#8b8b9b]">
+        <div className="mx-auto max-w-6xl px-6">
+          <div className="flex flex-col justify-between gap-8 sm:flex-row sm:items-start">
+            {/* Left: Brand Wordmark, Tagline & Core Links */}
+            <div className="space-y-3">
+              <AptumLogo surface="dark" size="sm" />
+              <p className="text-xs text-[#8b8b9b]">
+                One profile. Every brand&apos;s exact fit.
+              </p>
+              <nav
+                aria-label="Footer navigation"
+                className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-1 text-xs text-[#7e7e8c]"
+              >
+                <button
+                  type="button"
+                  onClick={() => setPolicyDoc('methodology')}
+                  className="transition-colors hover:text-[#ffffff] hover:underline underline-offset-4"
+                >
+                  How It Works
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPolicyDoc('privacy')}
+                  className="transition-colors hover:text-[#ffffff] hover:underline underline-offset-4"
+                >
+                  Privacy Policy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPolicyDoc('terms')}
+                  className="transition-colors hover:text-[#ffffff] hover:underline underline-offset-4"
+                >
+                  Copyright &amp; Terms
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setContactModalOpen(true)}
+                  className="font-medium text-[#60a5fa] transition-colors hover:text-[#93c5fd] hover:underline underline-offset-4"
+                >
+                  Contact Us
+                </button>
+                <PWAInstallButton />
+              </nav>
+            </div>
+
+            {/* Right: Connect With Us Social Icon Links */}
+            <div className="flex flex-col items-start gap-2.5 sm:items-end">
+              <p className="text-[11px] font-medium tracking-[0.14em] text-[#7e7e8c] uppercase">
+                Connect with us
+              </p>
+              <div className="flex items-center gap-2.5">
+                <a
+                  href="https://www.linkedin.com/company/aptumsg/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="APTUM on LinkedIn"
+                  className="group inline-flex items-center gap-2 rounded-lg border border-[#1f1f29] bg-[#101015] px-3 py-2 text-xs font-medium text-[#a1a1aa] transition-colors hover:border-[#38bdf8]/45 hover:bg-[#131922] hover:text-[#ffffff]"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    className="h-4 w-4 text-[#8b8b9b] transition-colors group-hover:text-[#38bdf8]"
+                  >
+                    <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-2-2 2 2 0 0 0-2 2v7h-4v-7a6 6 0 0 1 6-6z" />
+                    <rect width="4" height="12" x="2" y="9" />
+                    <circle cx="4" cy="4" r="2" />
+                  </svg>
+                  <span>LinkedIn</span>
+                </a>
+                <a
+                  href="https://www.instagram.com/aptumsg"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="APTUM on Instagram"
+                  className="group inline-flex items-center gap-2 rounded-lg border border-[#1f1f29] bg-[#101015] px-3 py-2 text-xs font-medium text-[#a1a1aa] transition-colors hover:border-[#38bdf8]/45 hover:bg-[#131922] hover:text-[#ffffff]"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    className="h-4 w-4 text-[#8b8b9b] transition-colors group-hover:text-[#38bdf8]"
+                  >
+                    <rect width="20" height="20" x="2" y="2" rx="5" ry="5" />
+                    <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+                    <line x1="17.5" x2="17.51" y1="6.5" y2="6.5" />
+                  </svg>
+                  <span>Instagram</span>
+                </a>
+              </div>
+            </div>
           </div>
-          <nav aria-label="Footer navigation" className="flex flex-wrap items-center gap-6">
-            <button
-              type="button"
-              onClick={() => setPolicyDoc('methodology')}
-              className="transition-colors hover:text-[#f5f5f7] hover:underline underline-offset-4"
-            >
-              How It Works
-            </button>
-            <button
-              type="button"
-              onClick={() => setPolicyDoc('privacy')}
-              className="transition-colors hover:text-[#f5f5f7] hover:underline underline-offset-4"
-            >
-              Privacy Policy
-            </button>
-            <button
-              type="button"
-              onClick={() => setPolicyDoc('terms')}
-              className="transition-colors hover:text-[#f5f5f7] hover:underline underline-offset-4"
-            >
-              Copyright &amp; Terms
-            </button>
-            <button
-              type="button"
-              onClick={() => setContactModalOpen(true)}
-              className="transition-colors hover:text-[#f5f5f7] hover:underline underline-offset-4 font-medium text-[#60a5fa]"
-            >
-              Contact Us
-            </button>
-            <PWAInstallButton />
-          </nav>
-        </div>
-        <div className="mx-auto mt-5 max-w-6xl border-t border-[#181820] px-6 pt-4 text-[11px] leading-relaxed text-[#6b6b7a]">
-          Product photos and trademarks belong exclusively to their respective brands and official retailers. All prices are shown in {getCurrencyDisplayName(displayCurrency)}. See{' '}
-          <button
-            type="button"
-            onClick={() => setPolicyDoc('terms')}
-            className="text-[#9ca3af] underline underline-offset-2 hover:text-[#f5f5f7]"
-          >
-            Copyright &amp; Terms
-          </button>{' '}
-          for full rights details, or{' '}
-          <button
-            type="button"
-            onClick={() => setContactModalOpen(true)}
-            className="font-medium text-[#60a5fa] underline underline-offset-2 hover:text-[#93c5fd]"
-          >
-            contact us
-          </button>{' '}
-          at support@aptumsg.com.
+
+          {/* Subtle Bottom Bar */}
+          <div className="mt-8 flex flex-col gap-2 border-t border-[#181820] pt-5 text-[11px] leading-relaxed text-[#6b6b7a] sm:flex-row sm:items-center sm:justify-between">
+            <p>© 2026 APTUM SG. All rights reserved.</p>
+            <p>
+              All prices shown in {getCurrencyDisplayName(displayCurrency)}. Trademarks belong to their respective brands ·{' '}
+              <button
+                type="button"
+                onClick={() => setContactModalOpen(true)}
+                className="text-[#8b8b9b] underline underline-offset-2 transition-colors hover:text-[#ffffff]"
+              >
+                support@aptumsg.com
+              </button>
+            </p>
+          </div>
         </div>
       </footer>
 
