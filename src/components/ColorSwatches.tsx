@@ -1,5 +1,5 @@
-import React from 'react';
-import { resolveColorSwatch } from '../lib/colorSwatches';
+import React, { useRef } from 'react';
+import { resolveColorSwatch, stepProductColor } from '../lib/colorSwatches';
 
 interface ColorSwatchesProps {
   colors: string[];
@@ -16,14 +16,48 @@ export const ColorSwatches: React.FC<ColorSwatchesProps> = ({
   size = 'sm',
   showLabel = false,
 }) => {
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const lastSwipeAtRef = useRef<number>(0);
+
   if (!colors || colors.length === 0) return null;
 
+  const uniqueColors = Array.from(new Set(colors.map((c) => c.trim()).filter(Boolean)));
+  if (uniqueColors.length === 0) return null;
+
+  const canSwipe = uniqueColors.length > 1 && Boolean(onSelectColor);
   const dotSize = size === 'md' ? 'h-6 w-6' : 'h-3.5 w-3.5';
 
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!canSwipe) return;
+    swipeStartRef.current = { x: e.clientX, y: e.clientY };
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!canSwipe || !onSelectColor || !swipeStartRef.current) return;
+    const dx = e.clientX - swipeStartRef.current.x;
+    const dy = e.clientY - swipeStartRef.current.y;
+    swipeStartRef.current = null;
+
+    if (Math.abs(dx) >= 24 && Math.abs(dx) > Math.abs(dy) * 1.1) {
+      lastSwipeAtRef.current = Date.now();
+      const nextColor = stepProductColor(uniqueColors, selectedColor, dx < 0 ? 1 : -1);
+      if (nextColor) {
+        onSelectColor(nextColor);
+      }
+    }
+  };
+
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={() => {
+        swipeStartRef.current = null;
+      }}
+      className={`flex flex-wrap items-center gap-2 ${canSwipe ? 'touch-pan-y select-none' : ''}`}
+    >
       <div className="flex flex-wrap items-center gap-2" role="list" aria-label="Available colours">
-        {Array.from(new Set(colors)).map((color, idx) => {
+        {uniqueColors.map((color, idx) => {
           const swatch = resolveColorSwatch(color);
           const isSelected = selectedColor?.toLowerCase() === color.toLowerCase();
           const bgStyle: React.CSSProperties = swatch.isStriped
@@ -49,6 +83,7 @@ export const ColorSwatches: React.FC<ColorSwatchesProps> = ({
                 aria-pressed={isSelected}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (Date.now() - lastSwipeAtRef.current < 280) return;
                   onSelectColor(color);
                 }}
                 style={bgStyle}
@@ -72,7 +107,7 @@ export const ColorSwatches: React.FC<ColorSwatchesProps> = ({
 
       {showLabel && (
         <span className="text-[11px] capitalize text-[#8e8e9c]">
-          {selectedColor || `${colors.length} ${colors.length === 1 ? 'colour' : 'colours'}`}
+          {selectedColor || `${uniqueColors.length} ${uniqueColors.length === 1 ? 'colour' : 'colours'}`}
         </span>
       )}
     </div>

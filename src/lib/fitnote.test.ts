@@ -32,7 +32,12 @@ import {
   ramanujanEllipsePerimeter,
   triangulateBrandAnchors,
 } from './aptumAnthropometrics';
-import { getAvailableColors, resolveColorSwatch } from './colorSwatches';
+import {
+  getAvailableColors,
+  resolveActiveColorIndex,
+  resolveColorSwatch,
+  stepProductColor,
+} from './colorSwatches';
 import { matchesCatalogQuery, matchesFitCutFilter, searchCatalogProducts } from './catalogSearch';
 import { isDirectProductPageUrl, isExactProductDetailUrl } from './retailerLinks';
 import {
@@ -2001,5 +2006,32 @@ describe('Data-Calibrated Cross-Brand Fit Engine & Feedback Loop', () => {
     expect(html).toContain('<option value="USD">USD</option>');
     expect(html).toContain('<option value="MYR">MYR</option>');
     expect(html).toContain('<option value="AUD">AUD</option>');
+  });
+
+  it('steps through product colours one by one for swipe gestures with wrap-around and default image detection', () => {
+    const colors = ['black', 'navy', 'cream', 'olive'];
+    const colorImages = {
+      black: 'https://example.com/black.jpg',
+      navy: 'https://example.com/navy.jpg',
+      cream: 'https://example.com/cream.jpg',
+      olive: 'https://example.com/olive.jpg',
+    };
+
+    // Detects active index from default image URL when no swatch is selected yet
+    expect(resolveActiveColorIndex(colors, null, colorImages.navy, colorImages)).toBe(1);
+    expect(stepProductColor(colors, null, 1, colorImages.navy, colorImages)).toBe('cream');
+
+    // Steps forward one by one and wraps cleanly
+    expect(stepProductColor(colors, 'black', 1)).toBe('navy');
+    expect(stepProductColor(colors, 'navy', 1)).toBe('cream');
+    expect(stepProductColor(colors, 'cream', 1)).toBe('olive');
+    expect(stepProductColor(colors, 'olive', 1)).toBe('black');
+
+    // Steps backward one by one and wraps cleanly
+    expect(stepProductColor(colors, 'black', -1)).toBe('olive');
+    expect(stepProductColor(colors, 'olive', -1)).toBe('cream');
+
+    // Single-colour product stays on its sole colour
+    expect(stepProductColor(['black'], 'black', 1)).toBe('black');
   });
 });

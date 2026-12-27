@@ -267,9 +267,14 @@ export const ProductDetailDrawer: React.FC<ProductDetailDrawerProps> = ({
             fitLabel={product.fit_label}
             fabric={product.fabric}
             colors={product.colors}
+            availableColors={availableColors}
             genderContext={product.gender_context}
             compact
             selectedColor={activeColorLabel}
+            onSelectColor={(color) => {
+              triggerHaptic('tap');
+              setSelectedColor(color);
+            }}
             showCaption={false}
           />
 

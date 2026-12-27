@@ -161,3 +161,49 @@ export function getAvailableColors(
 
   return ['black'];
 }
+
+export function resolveActiveColorIndex(
+  colors: string[],
+  selectedColor?: string | null,
+  fallbackImageUrl?: string,
+  colorImages?: Record<string, string>
+): number {
+  const unique = Array.from(new Set(colors.map((c) => c.trim()).filter(Boolean)));
+  if (unique.length === 0) return -1;
+
+  if (selectedColor && selectedColor.trim()) {
+    const target = selectedColor.trim().toLowerCase();
+    const exactIdx = unique.findIndex((c) => c.toLowerCase() === target);
+    if (exactIdx !== -1) return exactIdx;
+  }
+
+  if (fallbackImageUrl && colorImages) {
+    const cleanFallback = fallbackImageUrl.trim();
+    const matchIdx = unique.findIndex((c) => {
+      const direct = colorImages[c]?.trim();
+      if (direct && direct === cleanFallback) return true;
+      const entry = Object.entries(colorImages).find(
+        ([k]) => k.trim().toLowerCase() === c.toLowerCase()
+      );
+      return entry?.[1]?.trim() === cleanFallback;
+    });
+    if (matchIdx !== -1) return matchIdx;
+  }
+
+  return 0;
+}
+
+export function stepProductColor(
+  colors: string[],
+  selectedColor: string | null | undefined,
+  delta: 1 | -1,
+  fallbackImageUrl?: string,
+  colorImages?: Record<string, string>
+): string | null {
+  const unique = Array.from(new Set(colors.map((c) => c.trim()).filter(Boolean)));
+  if (unique.length <= 1) return unique[0] ?? null;
+  const currentIdx = resolveActiveColorIndex(unique, selectedColor, fallbackImageUrl, colorImages);
+  const safeCurrent = currentIdx >= 0 ? currentIdx : 0;
+  const nextIdx = (safeCurrent + delta + unique.length) % unique.length;
+  return unique[nextIdx];
+}

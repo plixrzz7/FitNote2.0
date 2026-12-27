@@ -816,6 +816,8 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
                             ? 'Retailer guide only'
                             : 'No chart yet';
 
+                    const availableColors = getAvailableColors(product);
+
                     return (
                       <article
                         key={product.product_id}
@@ -842,8 +844,16 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
                             fitLabel={product.fit_label}
                             fabric={product.fabric}
                             colors={product.colors}
+                            availableColors={availableColors}
                             genderContext={product.gender_context}
                             selectedColor={selectedColors[product.product_id] ?? null}
+                            onSelectColor={(color) => {
+                              triggerHaptic('tap');
+                              setSelectedColors((prev) => ({
+                                ...prev,
+                                [product.product_id]: color,
+                              }));
+                            }}
                           />
                         </div>
 
@@ -889,14 +899,13 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
 
                           <div className="mt-3">
                             <ColorSwatches
-                              colors={getAvailableColors(product)}
+                              colors={availableColors}
                               selectedColor={selectedColors[product.product_id] ?? null}
                               onSelectColor={(color) => {
                                 triggerHaptic('tap');
                                 setSelectedColors((prev) => ({
                                   ...prev,
-                                  [product.product_id]:
-                                    prev[product.product_id] === color ? '' : color,
+                                  [product.product_id]: color,
                                 }));
                               }}
                               size="sm"
