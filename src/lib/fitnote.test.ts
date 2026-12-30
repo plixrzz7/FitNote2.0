@@ -1,7 +1,23 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import App from '../App';
+import { CLEANED_IMAGE_OVERRIDES, resolveCleanedImageUrl } from './cleanedImageOverrides';
+import {
+  evaluateAnyItemFit,
+  parsePastedMeasurements,
+  pickBestChartRow,
+  resolveCheckBodyBaseline,
+} from './checkAnyItemEngine';
+import {
+  clearLinkResultCache,
+  extractProductSizingDigest,
+  isPrivateOrReservedIp,
+  normalizeExtractedLinkRows,
+  validatePublicProductUrl,
+} from '../../api/_checkItemLink';
 import { createFounderSeedDataset } from '../data/fitnoteSeedDataset';
 import { createOfficialBrandCharts } from '../data/officialBrandCharts';
 import { createSyntheticDemoDataset } from '../data/syntheticDemoDataset';
@@ -2034,4 +2050,497 @@ describe('Data-Calibrated Cross-Brand Fit Engine & Feedback Loop', () => {
     // Single-colour product stays on its sole colour
     expect(stepProductColor(['black'], 'black', 1)).toBe('black');
   });
+
+  it('maps logo-cleaned catalog photos to existing static assets and leaves unflagged photos untouched', () => {
+    const entries = Object.entries(CLEANED_IMAGE_OVERRIDES);
+    expect(entries.length).toBeGreaterThanOrEqual(80);
+
+    for (const [remoteUrl, localPath] of entries) {
+      expect(remoteUrl.startsWith('https://')).toBe(true);
+      expect(localPath.startsWith('/cleaned-photos/')).toBe(true);
+      expect(resolveCleanedImageUrl(remoteUrl)).toBe(localPath);
+      expect(fs.existsSync(path.join(process.cwd(), 'public', localPath))).toBe(true);
+    }
+
+    // Specific user-highlighted examples resolve to cleaned local photos
+    expect(
+      resolveCleanedImageUrl(
+        'https://image.uniqlo.com/UQ/ST3/AsianCommon/imagesgoods/465185/item/goods_52_465185_3x4.jpg'
+      )
+    ).toBe('/cleaned-photos/uniqlo/goods_52_465185_3x4.jpg');
+    expect(
+      resolveCleanedImageUrl(
+        'https://image.uniqlo.com/UQ/ST3/AsianCommon/imagesgoods/482304/item/goods_63_482304_3x4.jpg'
+      )
+    ).toBe('/cleaned-photos/uniqlo/goods_63_482304_3x4.jpg');
+    expect(
+      resolveCleanedImageUrl(
+        'https://cdn.shopify.com/s/files/1/0955/4906/3468/files/RW22_3_1_3_1290_1720_b82af875-1add-439d-96f8-09ada64b8c92.jpg?v=1793851377'
+      )
+    ).toBe('/cleaned-photos/giordano/gio_men_polo_midnight_jade.jpg');
+
+    // Non-flagged listing URLs pass through untouched
+    const cleanUrl = 'https://image.uniqlo.com/UQ/ST3/AsianCommon/imagesgoods/489227/item/goods_60_489227_3x4.jpg';
+    expect(resolveCleanedImageUrl(cleanUrl)).toBe(cleanUrl);
+  });
+
+  it('evaluates Check Any Item honestly across measured vs visual modes and renders collapsed by default', () => {
+    // 1. Collapsed by default in SSR with clean trigger label
+    const html = renderToString(React.createElement(App));
+    expect(html).toContain('Check Any Item (Beta)');
+    expect(html).toContain('aria-expanded="false"');
+
+    // 2. Quick height/weight fallback when no saved APTUM Fit Profile exists
+    const quickBaseline = resolveCheckBodyBaseline(null, {
+      heightCm: 175,
+      weightKg: 70,
+      preference: 'regular',
+    });
+    expect(quickBaseline).not.toBeNull();
+    expect(quickBaseline!.source).toBe('quick_input');
+    expect(quickBaseline!.chestCm).toBeGreaterThan(85);
+
+    // 3. Pasted measurement text auto-extraction (flat pit-to-pit + length + shoulder + cut)
+    const parsed = parsePastedMeasurements(
+      'Pit to pit: 54cm, Length: 71cm, Shoulder: 47cm, Size L Boxy'
+    );
+    expect(parsed.chestCm).toBe(54);
+    expect(parsed.chestMode).toBe('pit_to_pit');
+    expect(parsed.lengthCm).toBe(71);
+    expect(parsed.shoulderCm).toBe(47);
+    expect(parsed.taggedSize).toBe('L');
+    expect(parsed.brandCut).toBe('boxy');
+
+    // 4. Measured Match mode (flat 54cm = 108cm full vs 96cm chest -> +12cm regular sweet spot)
+    const savedBaseline = resolveCheckBodyBaseline({
+      profile_id: 'p_check',
+      name: 'Test Fit',
+      department: 'Men',
+      height_cm: 176,
+      chest_cm: 96,
+      waist_cm: 80,
+      hips_cm: 95,
+      inseam_cm: 79,
+      shoulder_width_cm: 45,
+      preference: 'regular',
+      updated_at: '2026-12-27T00:00:00Z',
+      local_only_consent: true,
+    })!;
+
+    const measuredResult = evaluateAnyItemFit(savedBaseline, {
+      chestCm: 54,
+      chestMode: 'auto',
+      lengthCm: 71,
+      shoulderCm: 47,
+      brandCut: 'regular',
+      measurementSource: 'manual',
+    });
+    expect(measuredResult.accuracyMode).toBe('high_measured');
+    expect(measuredResult.accuracyLabel).toBe('High Confidence (Measured Match)');
+    expect(measuredResult.resolvedGarmentChestCm).toBe(108);
+    expect(measuredResult.chestEaseCm).toBe(12);
+    expect(measuredResult.breakdown).toHaveLength(4);
+
+    // 5. Tight chest produces blunt size-up verdict
+    const tightResult = evaluateAnyItemFit(savedBaseline, {
+      chestCm: 48, // 96 cm full -> 0 cm ease on 96 cm chest
+      chestMode: 'auto',
+      lengthCm: 70,
+      brandCut: 'slim',
+      measurementSource: 'manual',
+    });
+    expect(tightResult.sizeAction).toBe('size_up');
+    expect(tightResult.verdict.toLowerCase()).toContain('size up');
+
+    // 6. Unmeasured photo-only mode MUST show Estimated Visual Check with honest caveat
+    const visualOnlyResult = evaluateAnyItemFit(savedBaseline, {
+      brandCut: 'asian_cut',
+      taggedSize: 'M',
+      hasUploadedImage: true,
+      measurementSource: 'none',
+    });
+    expect(visualOnlyResult.accuracyMode).toBe('estimated_visual');
+    expect(visualOnlyResult.accuracyLabel).toBe('Estimated Visual Check (No Measurements)');
+    expect(visualOnlyResult.accuracyCaveat).toContain('cannot guarantee exact cm fit');
+    expect(visualOnlyResult.breakdown).toHaveLength(4);
+
+    // 7. Automatically selects best-fitting size from a store's link-extracted scale
+    const storeRows = [
+      { sizeLabel: 'S', chestCm: 50, chestIsFlat: true, lengthCm: 67, shoulderCm: 44 },
+      { sizeLabel: 'M', chestCm: 54, chestIsFlat: true, lengthCm: 70, shoulderCm: 46 },
+      { sizeLabel: 'L', chestCm: 58, chestIsFlat: true, lengthCm: 73, shoulderCm: 48 },
+    ];
+    const picked = pickBestChartRow(storeRows, savedBaseline);
+    expect(picked?.sizeLabel).toBe('M');
+  });
+
+  it('validates public product URLs strictly and rejects unsafe schemes, local/private hosts, credentials, and non-standard ports', () => {
+    const validFull = validatePublicProductUrl(
+      'https://www.uniqlo.com/sg/en/products/E465185-000/00?utm_source=ig&colorDisplayCode=52#top'
+    );
+    expect(validFull.ok).toBe(true);
+    if (validFull.ok) {
+      expect(validFull.url).toBe(
+        'https://www.uniqlo.com/sg/en/products/E465185-000/00?colorDisplayCode=52'
+      );
+    }
+
+    const domainFirst = validatePublicProductUrl('cos.com/en-sg/men/t-shirts/product.html');
+    expect(domainFirst.ok).toBe(true);
+    if (domainFirst.ok) {
+      expect(domainFirst.url).toBe('https://cos.com/en-sg/men/t-shirts/product.html');
+    }
+
+    const blockedCases = [
+      '',
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      'http://localhost:3000/api/check-item-link',
+      'http://127.0.0.1/secret',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://10.0.0.1/admin',
+      'http://192.168.1.1/',
+      'http://[::1]/',
+      'http://metadata.google.internal/computeMetadata/v1/',
+      'https://user:pass@www.uniqlo.com/sg/',
+      'https://www.uniqlo.com:8443/sg/',
+    ];
+    for (const bad of blockedCases) {
+      const check = validatePublicProductUrl(bad);
+      expect(check.ok).toBe(false);
+    }
+
+    // DNS resolved IP checks block loopback, RFC1918, CGNAT, cloud metadata, and private IPv6
+    for (const privIp of [
+      '127.0.0.1',
+      '10.0.0.5',
+      '172.16.0.1',
+      '192.168.1.42',
+      '169.254.169.254',
+      '100.64.0.1',
+      '::1',
+      'fe80::1',
+      'fc00::1',
+      '::ffff:127.0.0.1',
+      '::ffff:169.254.169.254',
+    ]) {
+      expect(isPrivateOrReservedIp(privIp)).toBe(true);
+    }
+    expect(isPrivateOrReservedIp('93.184.216.34')).toBe(false);
+    expect(isPrivateOrReservedIp('2606:2800:220:1:248:1893:25c8:1946')).toBe(false);
+  });
+
+  it('extracts size charts from hidden modals, Shopify Avada app JSON, and evaluates Height x Weight charts accurately', () => {
+    // 1. Hidden modal table (Wearcode pattern)
+    const hiddenModalHtml = `
+      <html><head><title>Box-Cut Tee</title><meta property="og:site_name" content="Wearcode"/></head>
+      <body>
+        <h1>Custom Box-Cut Tee</h1>
+        <div role="dialog" hidden>
+          <p>Product measurements (cm)</p>
+          <table>
+            <thead><tr><th>Size</th><th>S</th><th>M</th><th>L</th></tr></thead>
+            <tbody>
+              <tr><th>Length</th><td>72</td><td>74.5</td><td>77</td></tr>
+              <tr><th>Width</th><td>56</td><td>61</td><td>66</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </body></html>
+    `;
+    const modalDigest = extractProductSizingDigest(hiddenModalHtml, 'https://wearcode.fr/en/shop/box-tee');
+    expect(modalDigest.hasNumericSizingSignal).toBe(true);
+    expect(modalDigest.sizingTablesText.length).toBe(1);
+    expect(modalDigest.sizingTablesText[0]).toContain('56 | 61 | 66');
+
+    // 2. Embedded Shopify Avada / Mageplaza size chart app JSON (GRAYE Studio pattern)
+    const avadaHtml = `
+      <html><head><title>Cupro Tee</title></head><body>
+        <script type="application/json" class="mpSizeChart-script">
+          ${JSON.stringify({
+            product: { id: 999111, title: 'Cupro Tee' },
+            campaignsList: [
+              [
+                {
+                  name: 'Cupro Tee',
+                  status: true,
+                  productIds: [999111],
+                  contentConfigs: [
+                    {
+                      typeConfig: 'advanced_table',
+                      tableData: {
+                        columns: [
+                          { id: 'c1', name: '', order: 0 },
+                          { id: 'c2', name: 'S', order: 1 },
+                          { id: 'c3', name: 'M', order: 2 },
+                        ],
+                        rows: [
+                          { order: 0, c1: 'Chest', c2: '52', c3: '54' },
+                          { order: 1, c1: 'Length', c2: '68.5', c3: '70' },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              ],
+            ],
+          })}
+        </script>
+      </body></html>
+    `;
+    const avadaDigest = extractProductSizingDigest(avadaHtml, 'https://grayestudio.com/products/cupro-tee');
+    expect(avadaDigest.hasNumericSizingSignal).toBe(true);
+    expect(avadaDigest.sizingTablesText[0]).toContain('Chest | 52 | 54');
+
+    // 3. Height x Weight chart selection & verdict (YoungLA pattern)
+    const baseline = resolveCheckBodyBaseline(null, {
+      heightCm: 178,
+      weightKg: 74,
+      preference: 'regular',
+    })!;
+    const hwRows = [
+      { sizeLabel: 'S', chestCm: null, lengthCm: null, shoulderCm: null, heightMinCm: 155, heightMaxCm: 175, weightMinKg: 50, weightMaxKg: 66 },
+      { sizeLabel: 'M', chestCm: null, lengthCm: null, shoulderCm: null, heightMinCm: 168, heightMaxCm: 185, weightMinKg: 68, weightMaxKg: 80 },
+      { sizeLabel: 'L', chestCm: null, lengthCm: null, shoulderCm: null, heightMinCm: 172, heightMaxCm: 195, weightMinKg: 80, weightMaxKg: 94 },
+    ];
+    const bestHw = pickBestChartRow(hwRows, baseline, undefined, 'height_weight', 'oversized');
+    expect(bestHw?.sizeLabel).toBe('M');
+    const hwResult = evaluateAnyItemFit(baseline, {
+      taggedSize: 'M',
+      brandCut: 'oversized',
+      measurementSource: 'chart_ocr',
+      measurementType: 'height_weight',
+      heightMinCm: 168,
+      heightMaxCm: 185,
+      weightMinKg: 68,
+      weightMaxKg: 80,
+    });
+    expect(hwResult.accuracyMode).toBe('high_measured');
+    expect(hwResult.sizeAction).toBe('keep');
+    expect(hwResult.verdict).toContain('Size M');
+  });
+
+  it('accurately scales tall/heavy builds (200 cm / 120 kg) and boxy garment cuts instead of recommending M', () => {
+    const wearcodeBoxCutRows = [
+      { sizeLabel: 'S', chestCm: 56, chestIsFlat: true, lengthCm: 72, shoulderCm: null },
+      { sizeLabel: 'M', chestCm: 61, chestIsFlat: true, lengthCm: 74.5, shoulderCm: null },
+      { sizeLabel: 'L', chestCm: 66, chestIsFlat: true, lengthCm: 77, shoulderCm: null },
+      { sizeLabel: 'XL', chestCm: 71, chestIsFlat: true, lengthCm: 79.5, shoulderCm: null },
+      { sizeLabel: '2XL', chestCm: 76, chestIsFlat: true, lengthCm: 82.5, shoulderCm: null },
+      { sizeLabel: '3XL', chestCm: 81.5, chestIsFlat: true, lengthCm: 85, shoulderCm: null },
+      { sizeLabel: '4XL', chestCm: 86.5, chestIsFlat: true, lengthCm: 87, shoulderCm: null },
+    ];
+
+    const tallHeavyRegular = resolveCheckBodyBaseline(null, {
+      heightCm: 200,
+      weightKg: 120,
+      preference: 'regular',
+      department: 'Unisex',
+    })!;
+    expect(tallHeavyRegular.chestCm).toBeGreaterThanOrEqual(116);
+    expect(tallHeavyRegular.chestCm).toBeLessThanOrEqual(123);
+
+    const bestRegular = pickBestChartRow(
+      wearcodeBoxCutRows,
+      tallHeavyRegular,
+      undefined,
+      'garment',
+      'boxy'
+    );
+    expect(bestRegular?.sizeLabel).toBe('XL');
+
+    const tallHeavyOversized = resolveCheckBodyBaseline(null, {
+      heightCm: 200,
+      weightKg: 120,
+      preference: 'oversized',
+      department: 'Unisex',
+    })!;
+    const bestOversized = pickBestChartRow(
+      wearcodeBoxCutRows,
+      tallHeavyOversized,
+      undefined,
+      'garment',
+      'boxy'
+    );
+    expect(bestOversized?.sizeLabel).toBe('2XL');
+
+    // Selecting Size M for a 200 cm / 120 kg build must explicitly warn to size up
+    const evalM = evaluateAnyItemFit(tallHeavyRegular, {
+      chestCm: 61,
+      chestMode: 'pit_to_pit',
+      lengthCm: 74.5,
+      taggedSize: 'M',
+      brandCut: 'boxy',
+      measurementSource: 'chart_ocr',
+      measurementType: 'garment',
+    });
+    expect(evalM.sizeAction).toBe('size_up');
+    expect(evalM.verdict).toContain('Size up');
+
+    // Selecting XL for 200 cm / 120 kg must confirm keep
+    const evalXL = evaluateAnyItemFit(tallHeavyRegular, {
+      chestCm: 71,
+      chestMode: 'pit_to_pit',
+      lengthCm: 79.5,
+      taggedSize: 'XL',
+      brandCut: 'boxy',
+      measurementSource: 'chart_ocr',
+      measurementType: 'garment',
+    });
+    expect(evalXL.sizeAction).toBe('keep');
+
+    // Broad athletic 185 cm / 95 kg build gets L on Wearcode Box-Cut (not M)
+    const athleticBuild = resolveCheckBodyBaseline(null, {
+      heightCm: 185,
+      weightKg: 95,
+      preference: 'regular',
+      department: 'Unisex',
+    })!;
+    expect(
+      pickBestChartRow(wearcodeBoxCutRows, athleticBuild, undefined, 'garment', 'boxy')?.sizeLabel
+    ).toBe('L');
+  });
+
+  it('evaluates bottoms (waist + hips + inseam), outerwear layering ease, and dresses accurately across builds', () => {
+    // 1. Garment flat-waist/hips/inseam trousers chart across 4 builds
+    const trouserRows = [
+      { sizeLabel: 'XS', chestCm: null, waistCm: 36, waistIsFlat: true, hipsCm: 46, hipsIsFlat: true, lengthCm: 99, shoulderCm: null, inseamCm: 71 },
+      { sizeLabel: 'S', chestCm: null, waistCm: 39, waistIsFlat: true, hipsCm: 49, hipsIsFlat: true, lengthCm: 101, shoulderCm: null, inseamCm: 73 },
+      { sizeLabel: 'M', chestCm: null, waistCm: 42, waistIsFlat: true, hipsCm: 52, hipsIsFlat: true, lengthCm: 103, shoulderCm: null, inseamCm: 75 },
+      { sizeLabel: 'L', chestCm: null, waistCm: 46, waistIsFlat: true, hipsCm: 56, hipsIsFlat: true, lengthCm: 105, shoulderCm: null, inseamCm: 77 },
+      { sizeLabel: 'XL', chestCm: null, waistCm: 51, waistIsFlat: true, hipsCm: 61, hipsIsFlat: true, lengthCm: 108, shoulderCm: null, inseamCm: 80 },
+      { sizeLabel: '2XL', chestCm: null, waistCm: 56, waistIsFlat: true, hipsCm: 66, hipsIsFlat: true, lengthCm: 111, shoulderCm: null, inseamCm: 82 },
+    ];
+
+    const smallBuild = resolveCheckBodyBaseline(null, { heightCm: 160, weightKg: 52, preference: 'regular', department: 'Men' })!;
+    const avgBuild = resolveCheckBodyBaseline(null, { heightCm: 175, weightKg: 70, preference: 'regular', department: 'Men' })!;
+    const broadBuild = resolveCheckBodyBaseline(null, { heightCm: 185, weightKg: 95, preference: 'regular', department: 'Men' })!;
+    const tallHeavy = resolveCheckBodyBaseline(null, { heightCm: 200, weightKg: 120, preference: 'regular', department: 'Men' })!;
+
+    expect(['XS', 'S']).toContain(
+      pickBestChartRow(trouserRows, smallBuild, undefined, 'garment', 'regular', 'bottom')?.sizeLabel
+    );
+    expect(['S', 'M']).toContain(
+      pickBestChartRow(trouserRows, avgBuild, undefined, 'garment', 'regular', 'bottom')?.sizeLabel
+    );
+    expect(['L', 'XL']).toContain(
+      pickBestChartRow(trouserRows, broadBuild, undefined, 'garment', 'regular', 'bottom')?.sizeLabel
+    );
+    expect(['XL', '2XL']).toContain(
+      pickBestChartRow(trouserRows, tallHeavy, undefined, 'garment', 'regular', 'bottom')?.sizeLabel
+    );
+
+    // Putting 200 cm / 120 kg into Size M trousers (84 cm waist) MUST warn to size up & show bottom breakdown rows
+    const tightTrouserEval = evaluateAnyItemFit(tallHeavy, {
+      garmentCategory: 'bottom',
+      waistCm: 42,
+      waistIsFlat: true,
+      hipsCm: 52,
+      hipsIsFlat: true,
+      inseamCm: 75,
+      taggedSize: 'M',
+      brandCut: 'regular',
+      measurementSource: 'chart_ocr',
+      measurementType: 'garment',
+    });
+    expect(tightTrouserEval.sizeAction).toBe('size_up');
+    expect(tightTrouserEval.breakdown[0].label).toBe('Waist');
+    expect(tightTrouserEval.breakdown[1].label).toBe('Hips / Seat');
+    expect(tightTrouserEval.breakdown[2].label).toBe('Inseam / Leg length');
+
+    // 2. Outerwear requires extra layering ease (+4.5 cm) over the same chest
+    const jacketRows = [
+      { sizeLabel: 'S', chestCm: 53, chestIsFlat: true, lengthCm: 69, shoulderCm: 45 },
+      { sizeLabel: 'M', chestCm: 56.5, chestIsFlat: true, lengthCm: 70.5, shoulderCm: 47 },
+      { sizeLabel: 'L', chestCm: 60.5, chestIsFlat: true, lengthCm: 72, shoulderCm: 49 },
+    ];
+    const topPick = pickBestChartRow(jacketRows, avgBuild, undefined, 'garment', 'regular', 'top');
+    const outerwearPick = pickBestChartRow(jacketRows, avgBuild, undefined, 'garment', 'regular', 'outerwear');
+    expect(topPick?.sizeLabel).toBe('S');
+    expect(outerwearPick?.sizeLabel).toBe('M');
+
+    // 3. Dress evaluation guards tight waist/hips even when bust matches
+    const womenBuild = resolveCheckBodyBaseline({
+      profile_id: 'w_dress_test',
+      name: 'Dress Test',
+      department: 'Women',
+      height_cm: 165,
+      weight_kg: 62,
+      chest_cm: 88,
+      waist_cm: 76,
+      hips_cm: 102,
+      inseam_cm: 73,
+      preference: 'regular',
+      updated_at: '2026-12-28T00:00:00Z',
+      local_only_consent: true,
+    })!;
+    const tightHipDress = evaluateAnyItemFit(womenBuild, {
+      garmentCategory: 'dress',
+      chestCm: 88,
+      waistCm: 68,
+      hipsCm: 92,
+      taggedSize: 'S',
+      brandCut: 'regular',
+      measurementSource: 'chart_ocr',
+      measurementType: 'body',
+    });
+    expect(tightHipDress.sizeAction).toBe('size_up');
+    expect(tightHipDress.verdict.toLowerCase()).toContain('size up');
+  });
+
+  it('normalizes unconverted inch charts, preserves flat-chest flags across 3XL/4XL, and guarantees zero stale state reuse', () => {
+    // 1. Unconverted inch top chart auto-rescues into cm with chestIsFlat=true
+    const rescued = normalizeExtractedLinkRows(
+      [
+        { sizeLabel: 'S', chestCm: 20, chestIsFlat: false, lengthCm: 27, shoulderCm: 17.5 },
+        { sizeLabel: 'M', chestCm: 22, chestIsFlat: false, lengthCm: 28, shoulderCm: 18.5 },
+        { sizeLabel: 'L', chestCm: 24, chestIsFlat: false, lengthCm: 29, shoulderCm: 19.5 },
+      ],
+      'garment',
+      'top'
+    );
+    expect(rescued).toHaveLength(3);
+    expect(rescued[0].chestCm).toBe(50.8);
+    expect(rescued[0].lengthCm).toBe(68.6);
+    expect(rescued.every((r) => r.chestIsFlat === true)).toBe(true);
+
+    // 2. Chart-wide flat consistency: 3XL (81.5 cm) and 4XL (86.5 cm) stay flat instead of flipping to full
+    const flatConsistent = normalizeExtractedLinkRows(
+      [
+        { sizeLabel: 'S', chestCm: 56, chestIsFlat: true, lengthCm: 72, shoulderCm: null },
+        { sizeLabel: 'M', chestCm: 61, chestIsFlat: true, lengthCm: 74.5, shoulderCm: null },
+        { sizeLabel: 'L', chestCm: 66, chestIsFlat: true, lengthCm: 77, shoulderCm: null },
+        { sizeLabel: 'XL', chestCm: 71, chestIsFlat: true, lengthCm: 79.5, shoulderCm: null },
+        { sizeLabel: '2XL', chestCm: 76, chestIsFlat: false, lengthCm: 82.5, shoulderCm: null },
+        { sizeLabel: '3XL', chestCm: 81.5, chestIsFlat: false, lengthCm: 85, shoulderCm: null },
+        { sizeLabel: '4XL', chestCm: 86.5, chestIsFlat: false, lengthCm: 87, shoulderCm: null },
+      ],
+      'garment',
+      'top'
+    );
+    expect(flatConsistent.every((r) => r.chestIsFlat === true)).toBe(true);
+
+    // 3. Pure live reactivity across sequential body changes with zero stale bleed
+    const b175 = resolveCheckBodyBaseline(null, { heightCm: 175, weightKg: 70, preference: 'regular' })!;
+    const b200 = resolveCheckBodyBaseline(null, { heightCm: 200, weightKg: 120, preference: 'regular' })!;
+    const b160 = resolveCheckBodyBaseline(null, { heightCm: 160, weightKg: 52, preference: 'regular' })!;
+
+    expect(pickBestChartRow(flatConsistent, b175, undefined, 'garment', 'boxy')?.sizeLabel).toBe('S');
+    expect(pickBestChartRow(flatConsistent, b200, undefined, 'garment', 'boxy')?.sizeLabel).toBe('XL');
+    expect(pickBestChartRow(flatConsistent, b160, undefined, 'garment', 'boxy')?.sizeLabel).toBe('S');
+
+    // 4. Server cache clear helper works & accordion component never persists volatile item measurements to storage
+    clearLinkResultCache();
+    const accordionSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/CheckAnyItemAccordion.tsx'),
+      'utf8'
+    );
+    expect(accordionSource).not.toContain('localStorage');
+    expect(accordionSource).not.toContain('sessionStorage');
+    expect(accordionSource).toContain("cache: 'no-store'");
+    expect(accordionSource).toContain('refresh: shouldRefresh');
+  });
 });
+
+
+

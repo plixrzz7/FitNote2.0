@@ -6,7 +6,7 @@
   },
   "rewrites": [
     {
-      "source": "/((?!api/|sitemap\\.xml$|robots\\.txt$).*)",
+      "source": "/((?!api/|cleaned-photos/|sitemap\\.xml$|robots\\.txt$).*)",
       "destination": "/index.html"
     }
   ]

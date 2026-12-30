@@ -15,6 +15,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { resolveCleanedImageUrl } from '../lib/cleanedImageOverrides';
 import { compressImageFileToDataUrl } from '../lib/imageUpload';
 import {
   SYNTHETIC_DEMO_CSV_SAMPLE,
@@ -852,7 +853,7 @@ export const AdminReviewView: React.FC<AdminReviewViewProps> = ({
                 <div className="md:col-span-4">
                   <div className="aspect-[4/3] overflow-hidden rounded-md border border-[#23232c] bg-[#16161d]">
                     <img
-                      src={photoProduct.image_url || getStudioLookbookImage(photoProduct)}
+                      src={resolveCleanedImageUrl(photoProduct.image_url) || getStudioLookbookImage(photoProduct)}
                       alt={photoProduct.title}
                       referrerPolicy="no-referrer"
                       className="h-full w-full object-cover"
@@ -1233,7 +1234,7 @@ export const AdminReviewView: React.FC<AdminReviewViewProps> = ({
                           <div className="flex items-center gap-3">
                             <div className="h-10 w-12 shrink-0 overflow-hidden rounded border border-[#23232c] bg-[#16161d]">
                               <img
-                                src={product.image_url || getStudioLookbookImage(product)}
+                                src={resolveCleanedImageUrl(product.image_url) || getStudioLookbookImage(product)}
                                 alt={product.title}
                                 referrerPolicy="no-referrer"
                                 className="h-full w-full object-cover"

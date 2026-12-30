@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { resolveActiveColorIndex, stepProductColor } from '../lib/colorSwatches';
+import { resolveCleanedImageUrl } from '../lib/cleanedImageOverrides';
 import { getStudioLookbookImage } from '../lib/studioLookbook';
 import { GarmentPlate } from './GarmentPlate';
 
@@ -79,9 +80,16 @@ export const ProductMedia: React.FC<ProductMediaProps> = ({
   );
 
   const activeOfficialUrl = useMemo(() => {
-    const colorSpecific = resolveColorImageUrl(colorImages, selectedColor);
-    if (colorSpecific && !failedUrls.has(colorSpecific)) return colorSpecific;
-    if (imageUrl && imageUrl.trim() && !failedUrls.has(imageUrl.trim())) return imageUrl.trim();
+    const colorSpecificRaw = resolveColorImageUrl(colorImages, selectedColor);
+    const colorSpecificCleaned = resolveCleanedImageUrl(colorSpecificRaw);
+    if (colorSpecificCleaned && !failedUrls.has(colorSpecificCleaned)) return colorSpecificCleaned;
+    if (colorSpecificRaw && colorSpecificRaw !== colorSpecificCleaned && !failedUrls.has(colorSpecificRaw)) {
+      return colorSpecificRaw;
+    }
+    const baseRaw = imageUrl?.trim();
+    const baseCleaned = resolveCleanedImageUrl(baseRaw);
+    if (baseCleaned && !failedUrls.has(baseCleaned)) return baseCleaned;
+    if (baseRaw && baseRaw !== baseCleaned && !failedUrls.has(baseRaw)) return baseRaw;
     return undefined;
   }, [colorImages, selectedColor, imageUrl, failedUrls]);
 
@@ -123,7 +131,7 @@ export const ProductMedia: React.FC<ProductMediaProps> = ({
     const prevIdx = (activeColorIndex - 1 + uniqueColors.length) % uniqueColors.length;
     const nextIdx = (activeColorIndex + 1) % uniqueColors.length;
     [uniqueColors[prevIdx], uniqueColors[nextIdx]].forEach((color) => {
-      const url = resolveColorImageUrl(colorImages, color);
+      const url = resolveCleanedImageUrl(resolveColorImageUrl(colorImages, color));
       if (!url || failedUrls.has(url)) return;
       const img = new window.Image();
       img.referrerPolicy = 'no-referrer';
@@ -135,7 +143,8 @@ export const ProductMedia: React.FC<ProductMediaProps> = ({
   useEffect(() => {
     if (!compact || !colorImages || typeof window === 'undefined') return;
     const urls = Object.values(colorImages).slice(0, 8);
-    urls.forEach((url) => {
+    urls.forEach((rawUrl) => {
+      const url = resolveCleanedImageUrl(rawUrl);
       if (!url || failedUrls.has(url)) return;
       const img = new window.Image();
       img.referrerPolicy = 'no-referrer';

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Download, Trash2 } from 'lucide-react';
+import { resolveCleanedImageUrl } from '../lib/cleanedImageOverrides';
 import { formatProductPrice } from '../lib/sizingEngine';
 import { getStudioLookbookImage } from '../lib/studioLookbook';
 import type { Brand, DisplayCurrencyCode, Product } from '../types/fitnote';
@@ -75,7 +76,7 @@ export const ShortlistSection: React.FC<ShortlistSectionProps> = ({
                 <div className="flex items-center gap-3.5">
                   <div className="h-16 w-12 shrink-0 overflow-hidden rounded-lg border border-[#2c2c38] bg-[#F5F5F4]">
                     <img
-                      src={item.image_url || getStudioLookbookImage(item)}
+                      src={resolveCleanedImageUrl(item.image_url) || getStudioLookbookImage(item)}
                       alt={item.title}
                       referrerPolicy="no-referrer"
                       onError={(e) => {

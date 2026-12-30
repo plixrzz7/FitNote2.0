@@ -716,28 +716,37 @@ export function computeBmiVolumePrior(
   department: 'Women' | 'Men' | 'Unisex',
   somatotype?: FrameSomatotype
 ): { chest: number; waist: number; hips: number } {
-  const heightM = heightCm / 100;
-  const bmi = weightKg / (heightM * heightM);
+  const heightM = Math.max(1.2, heightCm / 100);
+  // 3D cylinder geometry: mass W scales with height * circumference^2, so circumference scales with sqrt(W / H).
+  // Unlike BMI alone (W / H^2), sqrt(W / H) preserves true skeletal frame scaling on tall/heavy builds (e.g. 200 cm / 120 kg).
+  const rho = Math.sqrt(Math.max(10, weightKg) / heightM);
+
+  const menChest = 16.9 * rho - 11.8;
+  const menWaist = 16.2 * rho - 21.3;
+  const menHips = 16.3 * rho - 13.4;
+
+  const womenChest = 14.8 * rho - 1.5;
+  const womenWaist = 14.6 * rho - 18.0;
+  const womenHips = 15.6 * rho + 3.2;
 
   let chest: number;
   let waist: number;
   let hips: number;
 
   if (department === 'Men') {
-    const hAdj = (heightCm - 172) * 0.14;
-    chest = 43.5 + bmi * 2.15 + hAdj;
-    waist = 31.0 + bmi * 2.15 + hAdj * 0.7;
-    hips = 40.5 + bmi * 2.06 + hAdj * 0.8;
+    chest = menChest;
+    waist = menWaist;
+    hips = menHips;
   } else if (department === 'Women') {
-    const hAdj = (heightCm - 162) * 0.12;
-    chest = 46.5 + bmi * 1.88 + hAdj;
-    waist = 28.5 + bmi * 1.92 + hAdj * 0.6;
-    hips = 52.0 + bmi * 2.02 + hAdj * 0.7;
+    chest = womenChest;
+    waist = womenWaist;
+    hips = womenHips;
   } else {
-    const hAdj = (heightCm - 168) * 0.13;
-    chest = 45.0 + bmi * 2.02 + hAdj;
-    waist = 29.8 + bmi * 2.04 + hAdj * 0.65;
-    hips = 46.2 + bmi * 2.04 + hAdj * 0.75;
+    // Smooth unisex blend that naturally transitions toward broader frames at taller statures
+    const menWeight = Math.min(1, Math.max(0.5, 0.5 + (heightCm - 175) * 0.025));
+    chest = menChest * menWeight + womenChest * (1 - menWeight);
+    waist = menWaist * menWeight + womenWaist * (1 - menWeight);
+    hips = menHips * menWeight + womenHips * (1 - menWeight);
   }
 
   // Somatotype refinement preserves individual silhouette while respecting mass conservation
@@ -758,9 +767,9 @@ export function computeBmiVolumePrior(
   }
 
   return {
-    chest: clampCm(chest, 66, 155),
-    waist: clampCm(waist, 52, 145),
-    hips: clampCm(hips, 74, 165),
+    chest: clampCm(chest, 66, 165),
+    waist: clampCm(waist, 52, 155),
+    hips: clampCm(hips, 74, 175),
   };
 }
 

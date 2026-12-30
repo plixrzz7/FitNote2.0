@@ -19,6 +19,8 @@ import {
   type RawVisionEstimate,
 } from './src/lib/aptumAnthropometrics.ts';
 import { FitScanStabilityLayer } from './src/lib/fitScanCache.ts';
+import { handleCheckItemChart } from './api/_checkItemChart.ts';
+import { handleCheckItemLink } from './api/_checkItemLink.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1028,6 +1030,14 @@ async function startServer() {
       const { status, message } = parseErrorStatus(err);
       res.status(status).json({ error: message });
     }
+  });
+
+  app.post('/api/check-item-chart', async (req, res) => {
+    await handleCheckItemChart(req, res);
+  });
+
+  app.post('/api/check-item-link', async (req, res) => {
+    await handleCheckItemLink(req, res);
   });
 
   const serveProductionDist = () => {

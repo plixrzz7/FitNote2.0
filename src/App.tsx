@@ -4,6 +4,7 @@ import { Camera, ShieldCheck } from 'lucide-react';
 import { AiFitScanModal } from './components/AiFitScanModal';
 import { AptumLogo } from './components/AptumLogo';
 import { CatalogSection } from './components/CatalogSection';
+import { CheckAnyItemAccordion } from './components/CheckAnyItemAccordion';
 import { FitProfileModal } from './components/FitProfileModal';
 import { PolicyModal, type PolicyDocType } from './components/PolicyModal';
 import { ContactModal } from './components/ContactModal';
@@ -418,6 +419,9 @@ export function App() {
                     </button>
                   </div>
                 </div>
+
+                {/* Isolated Check Any Item (Beta) collapsible dropdown */}
+                <CheckAnyItemAccordion profile={activeProfile} />
 
                 {/* Clean minimal secondary links */}
                 <div className="mt-6 flex flex-wrap items-center gap-5 text-xs text-[#7e7e8c]">
